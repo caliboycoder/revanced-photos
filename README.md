@@ -1,10 +1,10 @@
 # Morphe Google Photos Patching Pipeline
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Node: >=18.0.0](https://img.shields.io/badge/Node->=18.0.0-green.svg)](https://nodejs.org)
+[![Node: >=20.0.0](https://img.shields.io/badge/Node->=20.0.0-green.svg)](https://nodejs.org)
 [![Java: >=17](<https://img.shields.io/badge/Java-%3E=17%20(64--bit)-orange.svg>)](https://www.oracle.com/java/)
 
-Standalone build toolkit for patching **Google Photos** (`com.google.android.apps.photos`) using the **Morphe** ecosystem. Spoofs the Pixel XL (`marlin`) hardware fingerprint to enable unlimited original-quality cloud backup via GmsCore (MicroG) authentication.
+Standalone build toolkit for patching **Google Photos** (`com.google.android.apps.photos`) using the **Morphe** ecosystem. Spoofs the Pixel XL (`marlin`) hardware fingerprint to enable unlimited original-quality cloud backup. The patched app signs in through [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) **7.5.0 or newer**, which must be installed on the phone.
 
 ---
 
@@ -15,7 +15,8 @@ graph TD
     A["Google Photos (nodpi APK)"] --> B["Morphe CLI (-Xmx4g Heap)"]
     C["Morphe Patches .mpp"] --> B
     B --> D["Patched Intermediate (classes*.dex Spoofed)"]
-    D --> E["uber-apk-signer (v1/v2/v3)"]
+    D --> H["Post-patch DEX fixes (dist/core/postPatchFixes.js)"]
+    H --> E["uber-apk-signer (v1/v2/v3)"]
     E --> F["4-Byte ZipAlign + Cryptographic Signing"]
     F --> G["Output Signed APK"]
 ```
@@ -26,19 +27,21 @@ Key design decisions:
 - **4GB JVM heap** (`-Xmx4g`, G1GC) — prevents OOM during multi-dex smali decompilation.
 - **uber-apk-signer** — handles zipalign + v1/v2/v3 signing in one pass.
 - **Pixel XL spoofing** — injects `NEXUS_PRELOAD` and `marlin` build props for zero-quota uploads.
-- **GmsCore routing** — bypasses signature checks, routes auth to standalone MicroG (`app.revanced.android.gms`).
+- **GmsCore routing** — bypasses signature checks, routes auth to MicroG-RE (`app.revanced.android.gms`).
+- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the lookup of the on-device model catalogue, which face grouping depends on. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
 
 ---
 
 ## Project Files
 
-| File                                         | Purpose                                                                       |
-| :------------------------------------------- | :---------------------------------------------------------------------------- |
-| [`config.json`](config.json)                 | Pipeline config: target package, spoof properties, JVM flags, API endpoints   |
-| [`options.json`](options.json)               | Morphe CLI patch options for hardware spoofing and GmsCore auth               |
-| [`export-profile.json`](export-profile.json) | Importable profile for on-device Morphe Manager                               |
-| [`build.ps1`](build.ps1)                     | Windows PowerShell build script with pre-flight checks and transcript logging |
-| [`build.mjs`](build.mjs)                     | Cross-platform Node.js build runner (zero npm dependencies)                   |
+| File                                                       | Purpose                                                                                       |
+| :--------------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
+| [`config.json`](config.json)                               | Pipeline config: target package, spoof properties, required GmsCore, JVM flags, API endpoints |
+| [`options.json`](options.json)                             | Morphe CLI patch options for hardware spoofing and GmsCore auth                               |
+| [`export-profile.json`](export-profile.json)               | Importable profile for on-device Morphe Manager                                               |
+| [`build.ps1`](build.ps1)                                   | Windows PowerShell build script with pre-flight checks and transcript logging                 |
+| [`build.mjs`](build.mjs)                                   | Cross-platform Node.js build runner (used by CI)                                              |
+| [`src/core/photosDexFixes.ts`](src/core/photosDexFixes.ts) | The post-patch DEX fixes                                                                      |
 
 ---
 
@@ -46,7 +49,7 @@ Key design decisions:
 
 - **Java**: 64-bit Java 17 or 21 (JDK/JRE) on `PATH`
 - **OS**: Windows 10/11, macOS, or Linux
-- **Node.js** _(optional, for `build.mjs`)_: v18.0.0+
+- **Node.js** v20+ and **pnpm** 9: runs `build.mjs` and the post-patch fixes (also used by `build.ps1` when present)
 - **PowerShell** _(optional, for `build.ps1`)_: 5.1 or Core 7+
 
 ---
@@ -62,12 +65,11 @@ Key design decisions:
 2. Pick a recent version, download the variant with **universal** architecture and **nodpi** DPI.
 3. Place it in `./input/`.
 
-### 2. Build (PowerShell)
+### 2. Build the post-patch fixes (once, and after pulling changes)
 
-```powershell
-.\build.ps1                                          # standard build
-.\build.ps1 -InputApk "C:\Downloads\photos.apk"     # custom input
-.\build.ps1 -Clean                                   # clean build
+```bash
+pnpm install
+pnpm run build
 ```
 
 ### 3. Build (Node.js)
@@ -78,23 +80,43 @@ node build.mjs --input ./input/photos.apk     # custom input
 node build.mjs --clean                        # clean build
 ```
 
+### 4. Build (PowerShell)
+
+```powershell
+.\build.ps1                                          # standard build
+.\build.ps1 -InputApk "C:\Downloads\photos.apk"     # custom input
+.\build.ps1 -Clean                                   # clean build
+```
+
+`build.ps1` runs the post-patch fixes through Node.js when Node and `dist/` are available, and warns and skips them otherwise.
+
 Output: `./output/com.google.android.apps.photos-morphe-signed.apk`
 
-### 4. On-Device Patching (Morphe Manager)
+### 5. On-Device Patching (Morphe Manager)
 
 1. Install [Morphe Manager](https://github.com/MorpheApp/morphe-manager/releases).
 2. Import [`export-profile.json`](export-profile.json) via Settings > Import Profile.
 3. Select a monolithic Google Photos APK and patch.
 
+> [!NOTE]
+> Morphe Manager applies only the patch bundle. The post-patch fixes are not part of it, so face grouping and other on-device ML features keep failing in apps patched this way. Use the APKs from this repository's releases instead.
+
 ---
 
 ## Installation
 
-### Install GmsCore
+### Install MicroG-RE (required)
 
-Required for Google account auth on non-root devices.
+Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) **7.5.0 or newer** and sign in to your Google account in it.
 
-Download from [ReVanced GmsCore](https://github.com/ReVanced/GmsCore/releases) or [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases). Install and sign in.
+ReVanced GmsCore is not enough for this app. Google Photos reads hundreds of server-side feature flags (Phenotype) and the catalogue of its on-device ML models through Google Play services. ReVanced GmsCore answers every Phenotype request from Photos with an empty configuration, so Photos falls back to the defaults compiled into the APK: on-device face grouping stays off, no on-device models are downloaded, and features Google enables from its servers never appear. MicroG-RE syncs that configuration from Google for patched apps since [PR #350](https://github.com/MorpheApp/MicroG-RE/pull/350); [7.5.0](https://github.com/MorpheApp/MicroG-RE/releases/tag/7.5.0) fixed the token refresh that sync depends on.
+
+Switching from ReVanced GmsCore (both use the package name `app.revanced.android.gms`):
+
+1. Uninstall ReVanced GmsCore. Android refuses to install MicroG-RE over it because the signatures differ.
+2. Install MicroG-RE and add your Google account in its settings.
+3. Install the patched Photos APK, open it and pick your account.
+4. Open Photos once more after a few minutes so it picks up the synced configuration.
 
 ### Install the Patched APK
 
@@ -104,7 +126,17 @@ adb install -r output/com.google.android.apps.photos-morphe-signed.apk
 
 ### Battery Optimization
 
-Set both **Google Photos** and **GmsCore** to **Unrestricted** battery mode. On Xiaomi/MIUI, also enable **Autostart**. Without this, background backup will be killed.
+Set both **Google Photos** and **MicroG-RE** to **Unrestricted** battery mode. On Xiaomi/MIUI, also enable **Autostart**. Without this, background backup will be killed.
+
+---
+
+## Face Groups (People & pets)
+
+1. Turn on Face Groups: Profile > Photos settings > Privacy > Face Groups (or Preferences > Group similar faces).
+2. Depending on the account, Google decides whether faces are grouped on its servers or on the phone. For on-phone grouping Photos first downloads its face-detection models, then processes photos in the background while the phone charges on Wi-Fi. Open Photos once, then leave the phone charging on Wi-Fi, overnight for a large library.
+3. People & pets lives under Collections. Groups appear gradually as processing completes.
+
+On-phone grouping needs MicroG-RE 7.5.0+ and an APK built with the post-patch fixes. Release notes list them under "Fixes applied on top of the patch bundle".
 
 ---
 
@@ -118,14 +150,18 @@ Set both **Google Photos** and **GmsCore** to **Unrestricted** battery mode. On 
 
 ## Troubleshooting
 
-| Symptom                                               | Cause                             | Fix                                                        |
-| :---------------------------------------------------- | :-------------------------------- | :--------------------------------------------------------- |
-| `CRITICAL INTEGRITY REJECTION: ... is a split bundle` | Split APK downloaded              | Use a monolithic `nodpi` APK from APKMirror                |
-| `java.lang.OutOfMemoryError: Java heap space`         | Heap too small                    | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically |
-| GmsCore not found / sign-in loops                     | GmsCore missing or battery-killed | Install GmsCore, set battery to Unrestricted               |
-| Crash on launch (SIGSEGV / ClassNotFound)             | Bad dex or ABI mismatch           | Verify input was `nodpi`; rebuild with `--clean`           |
-| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                | Broken signature                  | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3   |
-| GitHub API 403                                        | Rate limited                      | Set `GITHUB_TOKEN` environment variable                    |
+| Symptom                                                          | Cause                                                       | Fix                                                                                                   |
+| :--------------------------------------------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`            | Split APK downloaded                                        | Use a monolithic `nodpi` APK from APKMirror                                                           |
+| `java.lang.OutOfMemoryError: Java heap space`                    | Heap too small                                              | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                            |
+| `The post-patch fixes are not built`                             | `dist/` missing                                             | Run `pnpm install && pnpm run build`                                                                  |
+| GmsCore not found / sign-in loops                                | MicroG-RE missing or battery-killed                         | Install MicroG-RE, set battery to Unrestricted                                                        |
+| People & pets empty, faces never grouped                         | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes | Install MicroG-RE 7.5.0+, use a current release, then follow [Face Groups](#face-groups-people--pets) |
+| New UI, editing tools or other features missing vs. stock Photos | No server-side configuration (ReVanced GmsCore)             | Install MicroG-RE 7.5.0+                                                                              |
+| Places / map views show a Play services error                    | No maps provider in GmsCore                                 | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key)      |
+| Crash on launch (SIGSEGV / ClassNotFound)                        | Bad dex or ABI mismatch                                     | Verify input was `nodpi`; rebuild with `--clean`                                                      |
+| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                           | Broken signature                                            | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                              |
+| GitHub API 403                                                   | Rate limited                                                | Set `GITHUB_TOKEN` environment variable                                                               |
 
 ---
 

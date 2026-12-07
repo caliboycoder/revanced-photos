@@ -73,9 +73,11 @@ async function writeReleaseMeta(data: any): Promise<void> {
     ``,
     `### Install`,
     ``,
-    `**Non-root:** Install [GmsCore](https://github.com/ReVanced/GmsCore/releases), then install the APK.`,
+    `Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer (uninstall ReVanced GmsCore first), then install the APK.`,
+    `Root users can flash the \`.zip\` module instead; MicroG-RE is still required.`,
     ``,
-    `**Root (Magisk/KernelSU):** Flash the \`.zip\` module and reboot.`,
+    `This legacy ReVanced CLI pipeline does not apply the post-patch DEX fixes, so on-device ML`,
+    `features such as face grouping stay off. Use \`node build.mjs\` for release builds.`,
   );
 
   await fs.writeFile(notesPath, lines.join('\n') + '\n');

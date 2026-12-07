@@ -16,6 +16,9 @@
     Skips checking/downloading newer versions of toolchain components if already cached.
 .PARAMETER SkipMagisk
     Skips packaging the root Magisk/KernelSU .zip module.
+.PARAMETER SkipPostPatchFixes
+    Skips the DEX compatibility fixes applied after Morphe (troubleshooting only).
+    The fixes need Node.js and the compiled TypeScript: run 'pnpm install' and 'pnpm run build' once.
 .PARAMETER KeystorePath
     Optional path to a custom .jks or .keystore file.
 .EXAMPLE
@@ -40,6 +43,8 @@ param(
 
     [Parameter(Mandatory = $false)]
     [switch]$SkipMagisk,
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipPostPatchFixes,
 
     [Parameter(Mandatory = $false)]
     [string]$KeystorePath = ""
@@ -389,6 +394,36 @@ if ($patchExitCode -ne 0 -or -not (Test-Path $TempPatchedApk)) {
 
 Log-Success "Morphe patching completed successfully. Patched APK generated."
 
+# --- Step 4b: DEX fixes the patch bundle does not cover (see src/core/photosDexFixes.ts) ---
+Log-Header "Step 4b: Post-Patch Compatibility Fixes"
+
+$ApkToSign = $TempPatchedApk
+$PostPatchCli = Join-Path $ScriptDir "dist/cli/postPatchFixes.js"
+$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
+    Log-Warn "Skipping post-patch fixes. Photos will not download its on-device models (face grouping, Magic Eraser) on GmsCore."
+} elseif (-not $NodeCmd -or -not (Test-Path $PostPatchCli)) {
+    Log-Warn "Post-patch fixes unavailable: needs Node.js and 'pnpm install' + 'pnpm run build' ($PostPatchCli). Continuing without them; face grouping and other on-device ML features will not work."
+} else {
+    $FixedApk = Join-Path $TempDir "patched-fixed-unsigned.apk"
+    $FixReport = Join-Path $TempDir "post-patch-report.json"
+    if (Test-Path $FixedApk) { Remove-Item $FixedApk -Force }
+    $origEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport
+        $fixExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $origEap
+    }
+    if ($fixExitCode -ne 0 -or -not (Test-Path $FixedApk)) {
+        Log-Error "Post-patch fixes failed with exit code: $fixExitCode"
+        exit 1
+    }
+    $ApkToSign = $FixedApk
+    Log-Success "Post-patch fixes applied (report: $FixReport)."
+}
+
 # --- APK Alignment & v1/v2/v3 Signing via uber-apk-signer ---
 Log-Header "Step 5: Automated 4-Byte Alignment & v1/v2/v3 Signing (uber-apk-signer)"
 
@@ -399,7 +434,7 @@ if (Test-Path $HumanNamedApk)  { Remove-Item $HumanNamedApk -Force }
 
 $signerArgs = @(
     "-jar", $UberSignerJar,
-    "-a", $TempPatchedApk,
+    "-a", $ApkToSign,
     "-o", $OutputDir,
     "--allowResign",
     "--verbose"
@@ -595,11 +630,11 @@ Log-Info "MD5 Digest     : $md5"
 Write-Host "`n----------------------------------------------------------------------" -ForegroundColor "Green"
 Write-Host "  NEXT STEPS (DEPLOYMENT TO DEVICE)" -ForegroundColor "White"
 Write-Host "----------------------------------------------------------------------" -ForegroundColor "Green"
-Write-Host "1. Install GmsCore (MicroG) if not already installed:" -ForegroundColor "Cyan"
-Write-Host "   https://github.com/ReVanced/GmsCore/releases" -ForegroundColor "DarkCyan"
+Write-Host "1. Install MicroG-RE 7.5.0 or newer and sign in (uninstall ReVanced GmsCore first):" -ForegroundColor "Cyan"
+Write-Host "   https://github.com/MorpheApp/MicroG-RE/releases" -ForegroundColor "DarkCyan"
 Write-Host "2. Sideload the signed APK to your Android device via ADB:" -ForegroundColor "Cyan"
 Write-Host "   adb install -r `"$HumanNamedApk`"" -ForegroundColor "Yellow"
-Write-Host "3. Whitelist Google Photos & GmsCore in Battery Optimization (Unrestricted)." -ForegroundColor "Cyan"
+Write-Host "3. Whitelist Google Photos & MicroG-RE in Battery Optimization (Unrestricted)." -ForegroundColor "Cyan"
 Write-Host "4. Open Google Photos, sign in with your Google account, and check" -ForegroundColor "Cyan"
 Write-Host "   Backup Settings -> 'This Pixel can back up unlimited photos & videos'." -ForegroundColor "Cyan"
 Write-Host "----------------------------------------------------------------------`n" -ForegroundColor "Green"

@@ -16,7 +16,8 @@ graph TD
     F --> G[Morphe CLI JVM Process with -Xmx4g Heap]
     G --> H[Smali Bytecode Modification and Resource Sanitization]
     H --> I[Compile Patched Multi-Dex and Modified Resources]
-    I --> J[uber-apk-signer: ZipAlign + v1/v2/v3 Signing]
+    I --> P[Post-patch DEX fixes: dist/core/postPatchFixes.js]
+    P --> J[uber-apk-signer: ZipAlign + v1/v2/v3 Signing]
     J --> K[SHA-256 Digest Verification and Artifact Packaging]
     K --> L[Output: com.google.android.apps.photos-morphe-signed.apk]
 ```
@@ -38,8 +39,37 @@ Source: `RookieEnough/De-Vanced` or official Morphe patch repository.
 Applied patches:
 
 1. **Spoof features** — enables `NEXUS_PRELOAD` and `nexus_preload`, masks post-2016 Pixel flags
-2. **GmsCore support** — redirects Play Services auth to standalone MicroG (`app.revanced.android.gms`)
+2. **GmsCore support** — renames the app to `app.morphe.android.apps.photos` and redirects Play Services calls to MicroG-RE (`app.revanced.android.gms`)
 3. **Fix selected account persistence** — prevents account clearing across app restarts
+
+### Post-patch DEX fixes
+
+`build.mjs` (and `build.ps1` when Node.js is available) runs [`src/core/postPatchFixes.ts`](../src/core/postPatchFixes.ts) on the Morphe output before signing. It decompresses each `classes*.dex`, applies the fixes below, appends the changed DEX files to the archive, and rewrites the central directory. Every other entry keeps its bytes and offset; zipalign in uber-apk-signer then drops the superseded copies. Each fix finds its code by structure, not by obfuscated class names, so it survives Photos updates; when it finds nothing, the build logs a warning (a GitHub Actions annotation in CI) and continues.
+
+#### `mdd-config-namespace`: on-device model catalogue
+
+Photos downloads its on-device ML models (face detection for face grouping, Magic Eraser, editor effects, and others) with Mobile Data Download (MDD). Each MDD file-group populator reads the list of model groups from a Phenotype flag, through the GmsCore content provider, in the namespace
+
+```java
+isDogfood ? "com.google.android.apps.photos" : context.getPackageName()
+```
+
+In 8.3.0.1035852144 six populator methods read seven such flags (`3015`, `45853708`, `45419289`, `45413976`, `45734901`, `45390976`, `45598536`). After the package rename, `getPackageName()` returns `app.morphe.android.apps.photos`. Google publishes no configuration under that name, so even with MicroG-RE syncing Phenotype the populators receive nothing and Photos never downloads a model. On-device face grouping then evaluates to `INELIGIBLE_FACE_DETECTOR_NOT_AVAILABLE`, because its face detector needs the `facenext_model` and `fssd_landmarkless_model` MDD groups.
+
+The fix rewrites the `getPackageName()` arm in place:
+
+```smali
+invoke-virtual {vX}, Landroid/content/Context;->getPackageName()Ljava/lang/String;   # 3 code units
+move-result-object vY                                                               # 1 code unit
+# becomes
+const-string vY, "com.google.android.apps.photos"                                  # 2 code units
+nop
+nop
+```
+
+A method qualifies only if the `getPackageName()` result register also receives the `com.google.android.apps.photos` literal in the same method and the method loads a numeric Phenotype flag name. Instruction addresses do not move, so branch targets, try ranges and debug info stay valid. The DEX checksum and signature are recomputed.
+
+This fix only helps with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer. ReVanced GmsCore returns an empty configuration for every Photos namespace.
 
 ### uber-apk-signer
 
@@ -73,7 +103,7 @@ sequenceDiagram
     autonumber
     actor User
     participant App as Google Photos (Patched)
-    participant Gms as GmsCore (MicroG)
+    participant Gms as MicroG-RE (GmsCore)
     participant Server as Google Photos Cloud API
 
     User->>App: Launch and sign in

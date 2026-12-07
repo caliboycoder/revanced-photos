@@ -6,12 +6,13 @@ Complete setup, build, and deployment instructions for the Morphe Google Photos 
 
 ## System Requirements
 
-| Requirement             | Version              | Purpose                                |
-| :---------------------- | :------------------- | :------------------------------------- |
-| Java (JDK/JRE)          | 64-bit Java 17 or 21 | Runs Morphe CLI and uber-apk-signer    |
-| Node.js _(optional)_    | v18.0.0+ / v20 LTS   | Runs `build.mjs` cross-platform runner |
-| PowerShell _(optional)_ | 5.1 / Core 7+        | Runs `build.ps1` on Windows            |
-| ADB                     | Platform Tools 34+   | Sideloads APKs to device               |
+| Requirement             | Version              | Purpose                                                 |
+| :---------------------- | :------------------- | :------------------------------------------------------ |
+| Java (JDK/JRE)          | 64-bit Java 17 or 21 | Runs Morphe CLI and uber-apk-signer                     |
+| Node.js + pnpm          | Node v20 LTS, pnpm 9 | Runs `build.mjs` and the post-patch DEX fixes           |
+| PowerShell _(optional)_ | 5.1 / Core 7+        | Runs `build.ps1` on Windows                             |
+| ADB                     | Platform Tools 34+   | Sideloads APKs to device                                |
+| MicroG-RE (on device)   | 7.5.0 or newer       | Google sign-in and server-side configuration for Photos |
 
 > [!TIP]
 > Download OpenJDK 21 LTS from [Adoptium Temurin](https://adoptium.net/temurin/releases/?version=21). Verify with `java -version`.
@@ -36,6 +37,15 @@ The input must be a monolithic universal APK. Split bundles cause launch crashes
 
 ## Step 2: Build the Patched APK
 
+Both options apply the post-patch DEX fixes from `dist/`, so build the TypeScript once first (and again after pulling changes):
+
+```bash
+pnpm install
+pnpm run build
+```
+
+`build.ps1` warns and skips the fixes when Node.js or `dist/` is missing. `build.mjs` stops with an error instead; pass `--skip-post-patch-fixes` only for troubleshooting.
+
 ### Option A: PowerShell (Windows)
 
 ```powershell
@@ -46,8 +56,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean                     
 ```
 
 ### Option B: Node.js (cross-platform)
-
-No `npm install` required.
 
 ```bash
 node build.mjs                            # standard
@@ -60,9 +68,16 @@ node build.mjs --clean                    # clean build
 
 ## Step 3: Deploy to Device
 
-### Install GmsCore
+### Install MicroG-RE
 
-If not already installed, download [GmsCore](https://github.com/ReVanced/GmsCore/releases) and install it. Sign in to your Google account.
+Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer and sign in to your Google account in it. ReVanced GmsCore returns an empty Phenotype configuration to Google Photos, which leaves face grouping, on-device ML features and server-enabled features off; see [README: Install MicroG-RE](README.md#install-microg-re-required).
+
+If ReVanced GmsCore is installed, uninstall it first. Both use the package name `app.revanced.android.gms`, and Android refuses to replace one with the other because their signatures differ:
+
+```bash
+adb uninstall app.revanced.android.gms
+adb install microg-<version>.apk
+```
 
 ### Sideload via ADB
 
@@ -78,7 +93,11 @@ adb shell dumpsys deviceidle whitelist +app.morphe.android.apps.photos
 adb shell dumpsys deviceidle whitelist +com.google.android.apps.photos
 ```
 
-Or manually: Settings > Apps > GmsCore / Google Photos > Battery > Unrestricted.
+Or manually: Settings > Apps > MicroG-RE / Google Photos > Battery > Unrestricted.
+
+### Face Groups
+
+Turn on Face Groups (Profile > Photos settings > Privacy > Face Groups), open Photos once, and leave the phone charging on Wi-Fi. When Google groups faces on the phone for your account, Photos downloads its face-detection models and processes photos only in that state. See [README: Face Groups](README.md#face-groups-people--pets).
 
 ---
 

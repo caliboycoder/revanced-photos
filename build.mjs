@@ -47,6 +47,7 @@ function parseArgs() {
     clean: false,
     skipDownload: false,
     skipMagisk: false,
+    skipPostPatchFixes: false,
     keystorePath: '',
     verbose: false,
     help: false,
@@ -58,6 +59,7 @@ function parseArgs() {
     else if (arg === '--clean') options.clean = true;
     else if (arg === '--skip-download') options.skipDownload = true;
     else if (arg === '--skip-magisk') options.skipMagisk = true;
+    else if (arg === '--skip-post-patch-fixes') options.skipPostPatchFixes = true;
     else if (arg === '--verbose' || arg === '-v') options.verbose = true;
     else if ((arg === '--input' || arg === '-i') && i + 1 < args.length) {
       options.inputApk = args[++i];
@@ -88,9 +90,14 @@ Options:
   --clean                 Clean previous output, temporary files, and cache
   --skip-download         Use existing cached toolchain components without checking GitHub
   --skip-magisk           Skip building the root Magisk/KernelSU .zip module
+  --skip-post-patch-fixes Skip the DEX compatibility fixes applied after Morphe
+                          (also SKIP_POST_PATCH_FIXES=true). For troubleshooting only.
   --keystore <path>       Path to custom signing keystore (.jks/.keystore)
   -v, --verbose           Enable verbose output
   -h, --help              Show this help message
+
+The post-patch fixes and the Magisk module use the compiled TypeScript in ./dist.
+Run 'pnpm install && pnpm run build' once before 'node build.mjs'.
 `);
   process.exit(0);
 }
@@ -355,6 +362,36 @@ async function packageMagiskModule(signedApkPath, outputZipPath, version) {
   }
 }
 
+// --- Post-Patch DEX Compatibility Fixes ---
+async function runPostPatchFixes(inputApk, outputApk) {
+  let mod;
+  try {
+    mod = await import('./dist/core/postPatchFixes.js');
+  } catch (err) {
+    throw new Error(
+      `The post-patch fixes are not built (${err.message}). Run 'pnpm install && pnpm run build' ` +
+        `first, or pass --skip-post-patch-fixes to build without them.`,
+    );
+  }
+  return mod.applyPostPatchFixes(inputApk, outputApk);
+}
+
+// Escapes a message for a GitHub Actions workflow command (::warning::...).
+function githubAnnotation(level, title, message) {
+  const escape = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  console.log(`::${level} title=${escape(title).replace(/[:,]/g, ' ')}::${escape(message)}`);
+}
+
+function gmsCoreInfo(config) {
+  return {
+    name: 'MicroG-RE',
+    releasesUrl: 'https://github.com/MorpheApp/MicroG-RE/releases',
+    minVersion: '7.5.0',
+    packageName: 'app.revanced.android.gms',
+    ...(config.gmsCore || {}),
+  };
+}
+
 // --- Release Notes Generator ---
 function generateReleaseNotesMarkdown(meta) {
   const version = meta.version;
@@ -391,16 +428,41 @@ function generateReleaseNotesMarkdown(meta) {
     lines.push(`| \`${profileAsset.fileName}\` | ${profileAsset.sizeKb} KB | \`${profileAsset.sha256}\` |`);
   }
 
+  const gms = meta.gmsCore;
   lines.push(
     ``,
     `### Install`,
     ``,
-    `**Non-root:**`,
-    `1. Install [GmsCore](https://github.com/ReVanced/GmsCore/releases).`,
-    `2. Install the APK (\`adb install -r "${apkAsset.fileName}"\`).`,
-    `3. Set both Google Photos and GmsCore battery mode to Unrestricted.`,
+    `1. Install [${gms.name}](${gms.releasesUrl}) **${gms.minVersion} or newer** and sign in to your Google account in it.`,
+    `   If ReVanced GmsCore or another microG build is installed, uninstall it first. They share the package name \`${gms.packageName}\` and cannot be installed side by side.`,
+    `2. Install the APK (\`adb install -r "${apkAsset.fileName}"\`). Root users can flash the Magisk/KernelSU \`.zip\` instead; ${gms.name} is still required.`,
+    `3. Set both Google Photos and ${gms.name} battery mode to Unrestricted.`,
     ``,
-    `**Root (Magisk/KernelSU):** Flash the \`.zip\` module and reboot.`,
+    `${gms.name} is required, not just recommended. Google Photos reads hundreds of server-side`,
+    `feature flags and its on-device model catalogue through Google Play services. ReVanced GmsCore`,
+    `answers those requests with an empty configuration, so features such as face groups,`,
+    `on-device editing tools and newer UI parts stay off. ${gms.name} ${gms.minVersion} syncs that`,
+    `configuration from Google for patched apps.`,
+    ``,
+  );
+
+  const appliedFixes = (meta.postPatchFixes || []).filter((f) => f.methods > 0);
+  if (appliedFixes.length > 0) {
+    lines.push(`### Fixes applied on top of the patch bundle`, ``);
+    for (const fix of appliedFixes) {
+      lines.push(`- ${fix.title} (${fix.methods} method(s) in ${fix.dexEntries.join(', ')})`);
+    }
+    lines.push(``);
+  }
+
+  lines.push(
+    `### Face groups (People & pets)`,
+    ``,
+    `- Turn on Face Groups: Profile > Photos settings > Privacy > Face Groups.`,
+    `- Depending on the account, Google groups faces on its servers or on the phone. For on-phone`,
+    `  grouping Photos first downloads its face-detection models, then processes photos while the`,
+    `  phone charges on Wi-Fi. Open Photos once, then leave the phone charging on Wi-Fi (overnight`,
+    `  for a large library).`,
     ``,
     `### Verify`,
     ``,
@@ -652,6 +714,31 @@ async function runPipeline() {
 
   logSuccess('Morphe patch processing completed successfully.');
 
+  // Step 4b: DEX fixes the patch bundle does not cover (see src/core/photosDexFixes.ts)
+  logHeader('Step 4b: Post-Patch Compatibility Fixes');
+
+  let apkToSign = tempPatchedApk;
+  let postPatchReport = null;
+  if (cliOpts.skipPostPatchFixes || process.env.SKIP_POST_PATCH_FIXES === 'true') {
+    logWarn(
+      'Skipping post-patch fixes. Photos will not download its on-device models (face grouping, ' +
+        'Magic Eraser, editor effects) while running on GmsCore.',
+    );
+  } else {
+    const fixedApk = path.join(TEMP_DIR, 'patched-fixed-unsigned.apk');
+    if (fs.existsSync(fixedApk)) await fsp.unlink(fixedApk);
+    postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk);
+    apkToSign = fixedApk;
+    for (const fix of postPatchReport.fixes) {
+      if (fix.methods.length === 0) continue;
+      logSuccess(`Applied ${fix.id}: ${fix.methods.length} method(s) in ${fix.dexEntries.join(', ')}`);
+    }
+    for (const warning of postPatchReport.warnings) {
+      logWarn(warning);
+      if (process.env.GITHUB_ACTIONS === 'true') githubAnnotation('warning', 'Post-patch fix', warning);
+    }
+  }
+
   // Step 5: uber-apk-signer Alignment and v1/v2/v3 Signing
   logHeader('Step 5: Automated 4-Byte Zip Alignment & v1/v2/v3 Signing');
 
@@ -667,7 +754,7 @@ async function runPipeline() {
     '-jar',
     uberSignerJar,
     '-a',
-    tempPatchedApk,
+    apkToSign,
     '-o',
     OUTPUT_DIR,
     '--allowResign',
@@ -794,6 +881,15 @@ async function runPipeline() {
       entitlement: config.spoofConfig.backupEntitlement,
     },
     toolchain: toolVersions,
+    gmsCore: gmsCoreInfo(config),
+    postPatchFixes: postPatchReport
+      ? postPatchReport.fixes.map((f) => ({
+          id: f.id,
+          title: f.title,
+          methods: f.methods.length,
+          dexEntries: f.dexEntries,
+        }))
+      : [],
     assets: {
       primaryApk: {
         fileName: path.basename(humanNamedApk),
@@ -855,13 +951,13 @@ async function runPipeline() {
 \x1b[32m======================================================================
   NEXT STEPS (DEPLOYMENT & STORAGE VERIFICATION)
 ======================================================================\x1b[0m
-\x1b[36m1. Install GmsCore (MicroG) if not already installed on device:
-   https://github.com/ReVanced/GmsCore/releases
+\x1b[36m1. Install ${releaseMeta.gmsCore.name} ${releaseMeta.gmsCore.minVersion} or newer and sign in (uninstall ReVanced GmsCore first):
+   ${releaseMeta.gmsCore.releasesUrl}
 
 2. Sideload the signed APK to your Android device via ADB:
    \x1b[33madb install -r "${humanNamedApk}"\x1b[36m
 
-3. Whitelist Google Photos & GmsCore in Battery Optimization (Set to 'Unrestricted').
+3. Whitelist Google Photos & ${releaseMeta.gmsCore.name} in Battery Optimization (Set to 'Unrestricted').
 
 4. Open Google Photos, sign in to your Google Account, and verify under:
    Account Profile -> Google Photos Settings -> Backup:
