@@ -401,9 +401,9 @@ $ApkToSign = $TempPatchedApk
 $PostPatchCli = Join-Path $ScriptDir "dist/cli/postPatchFixes.js"
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
-    Log-Warn "Skipping post-patch fixes. Photos will not download its on-device models (face grouping, Magic Eraser) on GmsCore."
+    Log-Warn "Skipping post-patch fixes. Photos will not register or download its on-device models (Magic Eraser, Unblur, editor effects) on GmsCore."
 } elseif (-not $NodeCmd -or -not (Test-Path $PostPatchCli)) {
-    Log-Warn "Post-patch fixes unavailable: needs Node.js and 'pnpm install' + 'pnpm run build' ($PostPatchCli). Continuing without them; face grouping and other on-device ML features will not work."
+    Log-Warn "Post-patch fixes unavailable: needs Node.js and 'pnpm install' + 'pnpm run build' ($PostPatchCli). Continuing without them; Magic Eraser and other on-device ML features will not work."
 } else {
     $FixedApk = Join-Path $TempDir "patched-fixed-unsigned.apk"
     $FixReport = Join-Path $TempDir "post-patch-report.json"

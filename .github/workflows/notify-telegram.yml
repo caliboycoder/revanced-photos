@@ -145,7 +145,7 @@ jobs:
             printf '<b>Google Photos %s</b>\n' "$(printf '%s' "$VERSION" | esc)"
             printf 'Patched build with the Pixel XL spoof for unlimited original-quality backup.\n\n'
             printf '<b>Install</b>\n'
-            printf '1. Install <a href="%s">%s</a> %s or newer and sign in. Uninstall ReVanced GmsCore first if you have it; it leaves face groups and other server-controlled features off.\n' \
+            printf '1. Install <a href="%s">%s</a> %s or newer and sign in. Uninstall ReVanced GmsCore first if you have it; it leaves on-device editing tools and other server-controlled features off.\n' \
               "$(printf '%s' "$GMS_URL" | esc)" "$(printf '%s' "$GMS_NAME" | esc)" "$(printf '%s' "$GMS_MIN" | esc)"
             printf '2. Install the APK: <code>%s</code>\n' "$(printf '%s' "$APK_NAME" | esc)"
             printf '3. Set Google Photos and %s battery mode to Unrestricted.\n\n' "$(printf '%s' "$GMS_NAME" | esc)"

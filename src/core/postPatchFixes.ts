@@ -8,7 +8,12 @@ import {
   writeParts,
   ZipFormatError,
 } from '../utils/zip.js';
-import { DexFixResult, fixMddConfigNamespace } from './photosDexFixes.js';
+import {
+  DexFixResult,
+  fixMddConfigNamespace,
+  fixMddOwnerPackage,
+  fixPhenotypeProviderTrust,
+} from './photosDexFixes.js';
 
 /**
  * Fixes applied to the Morphe output before signing. Each one repairs something the GmsCore
@@ -24,9 +29,23 @@ const DEX_FIXES: readonly DexFix[] = [
   {
     id: 'mdd-config-namespace',
     title:
-      'On-device ML models (face grouping, Magic Eraser, editor effects): read the model ' +
+      'On-device ML models (Magic Eraser, Unblur, editor effects): read the model ' +
       'catalogue from the com.google.android.apps.photos configuration',
     apply: fixMddConfigNamespace,
+  },
+  {
+    id: 'mdd-owner-package',
+    title:
+      "On-device ML models: register Google's model catalogue under the renamed app package " +
+      '(Mobile Data Download otherwise drops every group owned by com.google.android.apps.photos)',
+    apply: fixMddOwnerPackage,
+  },
+  {
+    id: 'phenotype-provider-trust',
+    title:
+      "Server-controlled configuration read through GmsCore's Phenotype provider (model " +
+      'catalogue, on-device ML): trust GmsCore although it is not a system app',
+    apply: fixPhenotypeProviderTrust,
   },
 ];
 

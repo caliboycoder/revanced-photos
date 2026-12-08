@@ -70,7 +70,7 @@ node build.mjs --clean                    # clean build
 
 ### Install MicroG-RE
 
-Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer and sign in to your Google account in it. ReVanced GmsCore returns an empty Phenotype configuration to Google Photos, which leaves face grouping, on-device ML features and server-enabled features off; see [README: Install MicroG-RE](README.md#install-microg-re-required).
+Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer and sign in to your Google account in it. ReVanced GmsCore returns an empty Phenotype configuration to Google Photos, which leaves on-device ML features (Magic Eraser, editor effects) and server-enabled features off; see [README: Install MicroG-RE](README.md#install-microg-re-required).
 
 If ReVanced GmsCore is installed, uninstall it first. Both use the package name `app.revanced.android.gms`, and Android refuses to replace one with the other because their signatures differ:
 
@@ -97,7 +97,7 @@ Or manually: Settings > Apps > MicroG-RE / Google Photos > Battery > Unrestricte
 
 ### Face Groups
 
-Turn on Face Groups (Profile > Photos settings > Privacy > Face Groups), open Photos once, and leave the phone charging on Wi-Fi. When Google groups faces on the phone for your account, Photos downloads its face-detection models and processes photos only in that state. See [README: Face Groups](README.md#face-groups-people--pets).
+Turn on Face Groups (Profile > Photos settings > Privacy > Face Groups). For most accounts Google groups faces on its servers, so People & pets matches photos.google.com and nothing in the APK changes it. See [README: Face Groups](README.md#face-groups-people--pets).
 
 ---
 

@@ -28,7 +28,7 @@ Key design decisions:
 - **uber-apk-signer** — handles zipalign + v1/v2/v3 signing in one pass.
 - **Pixel XL spoofing** — injects `NEXUS_PRELOAD` and `marlin` build props for zero-quota uploads.
 - **GmsCore routing** — bypasses signature checks, routes auth to MicroG-RE (`app.revanced.android.gms`).
-- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the lookup of the on-device model catalogue, which face grouping depends on. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
+- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the registration and download of Photos' on-device ML models (Magic Eraser, Unblur, editor effects) and the server configuration that model catalogue is read from. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
 
 ---
 
@@ -99,7 +99,7 @@ Output: `./output/com.google.android.apps.photos-morphe-signed.apk`
 3. Select a monolithic Google Photos APK and patch.
 
 > [!NOTE]
-> Morphe Manager applies only the patch bundle. The post-patch fixes are not part of it, so face grouping and other on-device ML features keep failing in apps patched this way. Use the APKs from this repository's releases instead.
+> Morphe Manager applies only the patch bundle. The post-patch fixes are not part of it, so Photos never registers or downloads its on-device ML models (Magic Eraser, Unblur, editor effects) in apps patched this way. Use the APKs from this repository's releases instead.
 
 ---
 
@@ -109,7 +109,7 @@ Output: `./output/com.google.android.apps.photos-morphe-signed.apk`
 
 Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) **7.5.0 or newer** and sign in to your Google account in it.
 
-ReVanced GmsCore is not enough for this app. Google Photos reads hundreds of server-side feature flags (Phenotype) and the catalogue of its on-device ML models through Google Play services. ReVanced GmsCore answers every Phenotype request from Photos with an empty configuration, so Photos falls back to the defaults compiled into the APK: on-device face grouping stays off, no on-device models are downloaded, and features Google enables from its servers never appear. MicroG-RE syncs that configuration from Google for patched apps since [PR #350](https://github.com/MorpheApp/MicroG-RE/pull/350); [7.5.0](https://github.com/MorpheApp/MicroG-RE/releases/tag/7.5.0) fixed the token refresh that sync depends on.
+ReVanced GmsCore is not enough for this app. Google Photos reads hundreds of server-side feature flags (Phenotype) and the catalogue of its on-device ML models through Google Play services. ReVanced GmsCore answers every Phenotype request from Photos with an empty configuration, so Photos falls back to the defaults compiled into the APK: no on-device models are downloaded, and features Google enables from its servers never appear. MicroG-RE syncs that configuration from Google for patched apps since [PR #350](https://github.com/MorpheApp/MicroG-RE/pull/350); [7.5.0](https://github.com/MorpheApp/MicroG-RE/releases/tag/7.5.0) fixed the token refresh that sync depends on.
 
 Switching from ReVanced GmsCore (both use the package name `app.revanced.android.gms`):
 
@@ -133,10 +133,11 @@ Set both **Google Photos** and **MicroG-RE** to **Unrestricted** battery mode. O
 ## Face Groups (People & pets)
 
 1. Turn on Face Groups: Profile > Photos settings > Privacy > Face Groups (or Preferences > Group similar faces).
-2. Depending on the account, Google decides whether faces are grouped on its servers or on the phone. For on-phone grouping Photos first downloads its face-detection models, then processes photos in the background while the phone charges on Wi-Fi. Open Photos once, then leave the phone charging on Wi-Fi, overnight for a large library.
-3. People & pets lives under Collections. Groups appear gradually as processing completes.
+2. For most accounts Google groups faces on its servers. People & pets then shows exactly the list Google has built, the same one photos.google.com shows, and neither this patch nor any Photos client can add people to it. Google decides when a face is common enough to get a group and publishes no threshold. A person who appears in only a few photos may not get one, and grouping can lag behind uploads.
+3. To get a missing person listed, open a photo of them, swipe up, tap their face under "People & pets" and add a name, or upload more clear photos of them. Do not switch Face Groups off and on; that deletes the groups, models and labels.
+4. People & pets lives under Collections.
 
-On-phone grouping needs MicroG-RE 7.5.0+ and an APK built with the post-patch fixes. Release notes list them under "Fixes applied on top of the patch bundle".
+Some accounts are grouped on the phone instead. Photos then downloads its face-detection models and processes photos while the phone charges on Wi-Fi. That path needs MicroG-RE 7.5.0+ and an APK built with the post-patch fixes, and it has not been tested on a device with this build.
 
 ---
 
@@ -150,18 +151,19 @@ On-phone grouping needs MicroG-RE 7.5.0+ and an APK built with the post-patch fi
 
 ## Troubleshooting
 
-| Symptom                                                          | Cause                                                       | Fix                                                                                                   |
-| :--------------------------------------------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
-| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`            | Split APK downloaded                                        | Use a monolithic `nodpi` APK from APKMirror                                                           |
-| `java.lang.OutOfMemoryError: Java heap space`                    | Heap too small                                              | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                            |
-| `The post-patch fixes are not built`                             | `dist/` missing                                             | Run `pnpm install && pnpm run build`                                                                  |
-| GmsCore not found / sign-in loops                                | MicroG-RE missing or battery-killed                         | Install MicroG-RE, set battery to Unrestricted                                                        |
-| People & pets empty, faces never grouped                         | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes | Install MicroG-RE 7.5.0+, use a current release, then follow [Face Groups](#face-groups-people--pets) |
-| New UI, editing tools or other features missing vs. stock Photos | No server-side configuration (ReVanced GmsCore)             | Install MicroG-RE 7.5.0+                                                                              |
-| Places / map views show a Play services error                    | No maps provider in GmsCore                                 | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key)      |
-| Crash on launch (SIGSEGV / ClassNotFound)                        | Bad dex or ABI mismatch                                     | Verify input was `nodpi`; rebuild with `--clean`                                                      |
-| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                           | Broken signature                                            | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                              |
-| GitHub API 403                                                   | Rate limited                                                | Set `GITHUB_TOKEN` environment variable                                                               |
+| Symptom                                                           | Cause                                                       | Fix                                                                                              |
+| :---------------------------------------------------------------- | :---------------------------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`             | Split APK downloaded                                        | Use a monolithic `nodpi` APK from APKMirror                                                      |
+| `java.lang.OutOfMemoryError: Java heap space`                     | Heap too small                                              | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                       |
+| `The post-patch fixes are not built`                              | `dist/` missing                                             | Run `pnpm install && pnpm run build`                                                             |
+| GmsCore not found / sign-in loops                                 | MicroG-RE missing or battery-killed                         | Install MicroG-RE, set battery to Unrestricted                                                   |
+| People & pets shows fewer people than expected                    | Google has not grouped them (check photos.google.com)       | Name the faces or add more photos, see [Face Groups](#face-groups-people--pets)                  |
+| Magic Eraser or editor effects unavailable, models never download | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes | Install MicroG-RE 7.5.0+ and use a current release                                               |
+| New UI, editing tools or other features missing vs. stock Photos  | No server-side configuration (ReVanced GmsCore)             | Install MicroG-RE 7.5.0+                                                                         |
+| Places / map views show a Play services error                     | No maps provider in GmsCore                                 | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key) |
+| Crash on launch (SIGSEGV / ClassNotFound)                         | Bad dex or ABI mismatch                                     | Verify input was `nodpi`; rebuild with `--clean`                                                 |
+| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                            | Broken signature                                            | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                         |
+| GitHub API 403                                                    | Rate limited                                                | Set `GITHUB_TOKEN` environment variable                                                          |
 
 ---
 

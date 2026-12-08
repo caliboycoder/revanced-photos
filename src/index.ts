@@ -77,7 +77,7 @@ async function writeReleaseMeta(data: any): Promise<void> {
     `Root users can flash the \`.zip\` module instead; MicroG-RE is still required.`,
     ``,
     `This legacy ReVanced CLI pipeline does not apply the post-patch DEX fixes, so on-device ML`,
-    `features such as face grouping stay off. Use \`node build.mjs\` for release builds.`,
+    `features such as Magic Eraser stay unavailable. Use \`node build.mjs\` for release builds.`,
   );
 
   await fs.writeFile(notesPath, lines.join('\n') + '\n');

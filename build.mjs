@@ -440,8 +440,8 @@ function generateReleaseNotesMarkdown(meta) {
     ``,
     `${gms.name} is required, not just recommended. Google Photos reads hundreds of server-side`,
     `feature flags and its on-device model catalogue through Google Play services. ReVanced GmsCore`,
-    `answers those requests with an empty configuration, so features such as face groups,`,
-    `on-device editing tools and newer UI parts stay off. ${gms.name} ${gms.minVersion} syncs that`,
+    `answers those requests with an empty configuration, so on-device editing tools (Magic Eraser,`,
+    `effects) and newer UI parts stay off. ${gms.name} ${gms.minVersion} syncs that`,
     `configuration from Google for patched apps.`,
     ``,
   );
@@ -459,10 +459,9 @@ function generateReleaseNotesMarkdown(meta) {
     `### Face groups (People & pets)`,
     ``,
     `- Turn on Face Groups: Profile > Photos settings > Privacy > Face Groups.`,
-    `- Depending on the account, Google groups faces on its servers or on the phone. For on-phone`,
-    `  grouping Photos first downloads its face-detection models, then processes photos while the`,
-    `  phone charges on Wi-Fi. Open Photos once, then leave the phone charging on Wi-Fi (overnight`,
-    `  for a large library).`,
+    `- For most accounts Google groups faces on its servers. People & pets then shows the same list`,
+    `  as photos.google.com. To add a missing person, name their face in the photo info panel or`,
+    `  upload more clear photos of them.`,
     ``,
     `### Verify`,
     ``,
@@ -721,8 +720,8 @@ async function runPipeline() {
   let postPatchReport = null;
   if (cliOpts.skipPostPatchFixes || process.env.SKIP_POST_PATCH_FIXES === 'true') {
     logWarn(
-      'Skipping post-patch fixes. Photos will not download its on-device models (face grouping, ' +
-        'Magic Eraser, editor effects) while running on GmsCore.',
+      'Skipping post-patch fixes. Photos will not register or download its on-device models ' +
+        '(Magic Eraser, Unblur, editor effects) while running on GmsCore.',
     );
   } else {
     const fixedApk = path.join(TEMP_DIR, 'patched-fixed-unsigned.apk');
