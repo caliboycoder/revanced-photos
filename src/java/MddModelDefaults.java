@@ -122,28 +122,32 @@ public class MddModelDefaults {
             Map<String, ClassDef> replaced = new LinkedHashMap<>();
             List<File> helperSources = new ArrayList<>();
             File tmp = Files.createTempDirectory("mdd-defaults").toFile();
+            try {
 
-            if (!forceTrue.isEmpty()) forceGates(dex, forceTrue, replaced, helperSources, tmp);
-            if (plan != null) patchPopulator(plan, dex, replaced, helperSources, tmp);
+                if (!forceTrue.isEmpty()) forceGates(dex, forceTrue, replaced, helperSources, tmp);
+                if (plan != null) patchPopulator(plan, dex, replaced, helperSources, tmp);
 
-            if (replaced.isEmpty()) continue;
-            DexPool pool = new DexPool(dex.getOpcodes());
-            for (ClassDef c : dex.getClasses()) pool.internClass(replaced.getOrDefault(c.getType(), c));
-            if (!helperSources.isEmpty()) {
-                SmaliOptions options = new SmaliOptions();
-                options.apiLevel = 24;
-                options.outputDexFile = new File(tmp, "helper.dex").getPath();
-                List<String> paths = new ArrayList<>();
-                for (File f : helperSources) paths.add(f.getPath());
-                if (!Smali.assemble(options, paths)) { System.err.println("helper smali did not assemble"); System.exit(4); }
-                for (ClassDef c : DexFileFactory.loadDexFile(new File(options.outputDexFile), Opcodes.getDefault()).getClasses()) pool.internClass(c);
+                if (replaced.isEmpty()) continue;
+                DexPool pool = new DexPool(dex.getOpcodes());
+                for (ClassDef c : dex.getClasses()) pool.internClass(replaced.getOrDefault(c.getType(), c));
+                if (!helperSources.isEmpty()) {
+                    SmaliOptions options = new SmaliOptions();
+                    options.apiLevel = 24;
+                    options.outputDexFile = new File(tmp, "helper.dex").getPath();
+                    List<String> paths = new ArrayList<>();
+                    for (File f : helperSources) paths.add(f.getPath());
+                    if (!Smali.assemble(options, paths)) { System.err.println("helper smali did not assemble"); System.exit(4); }
+                    for (ClassDef c : DexFileFactory.loadDexFile(new File(options.outputDexFile), Opcodes.getDefault()).getClasses()) pool.internClass(c);
+                }
+                File written = new File(outDir, in.getName());
+                pool.writeTo(new FileDataStore(written));
+                Set<String> expected = new HashSet<>(replaced.keySet());
+                for (File h : helperSources) expected.add(h.getName().replace(".smali", ";"));
+                verifyOutput(written, expected);
+                patchedFiles++;
+            } finally {
+                deleteTree(tmp);
             }
-            File written = new File(outDir, in.getName());
-            pool.writeTo(new FileDataStore(written));
-            Set<String> expected = new HashSet<>(replaced.keySet());
-            for (File h : helperSources) expected.add(h.getName().replace(".smali", ";"));
-            verifyOutput(written, expected);
-            patchedFiles++;
         }
         if (plan != null && report.stream().noneMatch(r -> r.contains("\"populator\""))) notes.add("populator: not patched");
         for (String g : forceTrue) {
@@ -466,6 +470,12 @@ public class MddModelDefaults {
     }
 
     // ---- helpers -----------------------------------------------------------------------------
+
+    static void deleteTree(File f) {
+        File[] children = f.listFiles();
+        if (children != null) for (File c : children) deleteTree(c);
+        f.delete();
+    }
 
     /** Reloads a written DEX and decodes every instruction of the changed classes, so a malformed file fails the build. */
     static void verifyOutput(File written, Set<String> expectedTypes) {
