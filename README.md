@@ -28,7 +28,7 @@ Key design decisions:
 - **uber-apk-signer** — handles zipalign + v1/v2/v3 signing in one pass.
 - **Pixel XL spoofing** — injects `NEXUS_PRELOAD` and `marlin` build props for zero-quota uploads.
 - **GmsCore routing** — bypasses signature checks, routes auth to MicroG-RE (`app.revanced.android.gms`).
-- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the registration and download of Photos' on-device ML models (Magic Eraser, Unblur, editor effects) and the server configuration that model catalogue is read from. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
+- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the registration and download of Photos' on-device ML models (Portrait blur, Magic Eraser, Unblur, editor effects), the server configuration that model catalogue is read from, and the switches that show Magic Eraser and Unblur in the editor. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
 
 ---
 
@@ -47,7 +47,7 @@ Key design decisions:
 
 ## Prerequisites
 
-- **Java**: 64-bit Java 17 or 21 (JDK/JRE) on `PATH`
+- **Java**: 64-bit Java 17 or 21 on `PATH`. Use a JDK: two of the post-patch fixes run `src/java/MddModelDefaults.java` with the Java source launcher, which a JRE cannot do (the build then warns and skips them)
 - **OS**: Windows 10/11, macOS, or Linux
 - **Node.js** v20+ and **pnpm** 9: runs `build.mjs` and the post-patch fixes (also used by `build.ps1` when present)
 - **PowerShell** _(optional, for `build.ps1`)_: 5.1 or Core 7+
@@ -88,7 +88,7 @@ node build.mjs --clean                        # clean build
 .\build.ps1 -Clean                                   # clean build
 ```
 
-`build.ps1` runs the post-patch fixes through Node.js when Node and `dist/` are available, and warns and skips them otherwise.
+`build.ps1` runs the post-patch fixes through Node.js when Node and `dist/` are available, and warns and skips them otherwise. Both scripts run the Java-based fixes with the Morphe CLI JAR in `tools/`.
 
 Output: `./output/com.google.android.apps.photos-morphe-signed.apk`
 
@@ -99,7 +99,7 @@ Output: `./output/com.google.android.apps.photos-morphe-signed.apk`
 3. Select a monolithic Google Photos APK and patch.
 
 > [!NOTE]
-> Morphe Manager applies only the patch bundle. The post-patch fixes are not part of it, so Photos never registers or downloads its on-device ML models (Magic Eraser, Unblur, editor effects) in apps patched this way. Use the APKs from this repository's releases instead.
+> Morphe Manager applies only the patch bundle. The post-patch fixes are not part of it, so Photos never registers or downloads its on-device ML models, and Magic Eraser and Unblur stay hidden (Portrait blur keeps asking to install its models), in apps patched this way. Use the APKs from this repository's releases instead.
 
 ---
 
@@ -151,19 +151,21 @@ Some accounts are grouped on the phone instead. Photos then downloads its face-d
 
 ## Troubleshooting
 
-| Symptom                                                           | Cause                                                       | Fix                                                                                              |
-| :---------------------------------------------------------------- | :---------------------------------------------------------- | :----------------------------------------------------------------------------------------------- |
-| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`             | Split APK downloaded                                        | Use a monolithic `nodpi` APK from APKMirror                                                      |
-| `java.lang.OutOfMemoryError: Java heap space`                     | Heap too small                                              | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                       |
-| `The post-patch fixes are not built`                              | `dist/` missing                                             | Run `pnpm install && pnpm run build`                                                             |
-| GmsCore not found / sign-in loops                                 | MicroG-RE missing or battery-killed                         | Install MicroG-RE, set battery to Unrestricted                                                   |
-| People & pets shows fewer people than expected                    | Google has not grouped them (check photos.google.com)       | Name the faces or add more photos, see [Face Groups](#face-groups-people--pets)                  |
-| Magic Eraser or editor effects unavailable, models never download | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes | Install MicroG-RE 7.5.0+ and use a current release                                               |
-| New UI, editing tools or other features missing vs. stock Photos  | No server-side configuration (ReVanced GmsCore)             | Install MicroG-RE 7.5.0+                                                                         |
-| Places / map views show a Play services error                     | No maps provider in GmsCore                                 | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key) |
-| Crash on launch (SIGSEGV / ClassNotFound)                         | Bad dex or ABI mismatch                                     | Verify input was `nodpi`; rebuild with `--clean`                                                 |
-| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                            | Broken signature                                            | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                         |
-| GitHub API 403                                                    | Rate limited                                                | Set `GITHUB_TOKEN` environment variable                                                          |
+| Symptom                                                           | Cause                                                         | Fix                                                                                              |
+| :---------------------------------------------------------------- | :------------------------------------------------------------ | :----------------------------------------------------------------------------------------------- |
+| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`             | Split APK downloaded                                          | Use a monolithic `nodpi` APK from APKMirror                                                      |
+| `java.lang.OutOfMemoryError: Java heap space`                     | Heap too small                                                | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                       |
+| `The post-patch fixes are not built`                              | `dist/` missing                                               | Run `pnpm install && pnpm run build`                                                             |
+| GmsCore not found / sign-in loops                                 | MicroG-RE missing or battery-killed                           | Install MicroG-RE, set battery to Unrestricted                                                   |
+| People & pets shows fewer people than expected                    | Google has not grouped them (check photos.google.com)         | Name the faces or add more photos, see [Face Groups](#face-groups-people--pets)                  |
+| Magic Eraser or editor effects unavailable, models never download | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes   | Install MicroG-RE 7.5.0+ and use a current release                                               |
+| Portrait blur asks to install its models again and again          | An APK without the model-group fix                            | Use a current release                                                                            |
+| `dex-rewrite` or `mdd-model-groups: skipped` warning in the build | Java is a JRE or missing, or `tools/morphe-cli.jar` is absent | Install a JDK 17+ and rerun; the APK still builds without those two fixes                        |
+| New UI, editing tools or other features missing vs. stock Photos  | No server-side configuration (ReVanced GmsCore)               | Install MicroG-RE 7.5.0+                                                                         |
+| Places / map views show a Play services error                     | No maps provider in GmsCore                                   | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key) |
+| Crash on launch (SIGSEGV / ClassNotFound)                         | Bad dex or ABI mismatch                                       | Verify input was `nodpi`; rebuild with `--clean`                                                 |
+| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                            | Broken signature                                              | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                         |
+| GitHub API 403                                                    | Rate limited                                                  | Set `GITHUB_TOKEN` environment variable                                                          |
 
 ---
 

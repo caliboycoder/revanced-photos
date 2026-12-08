@@ -46,9 +46,14 @@ Applied patches:
 
 `build.mjs` (and `build.ps1` when Node.js is available) runs [`src/core/postPatchFixes.ts`](../src/core/postPatchFixes.ts) on the Morphe output before signing. It decompresses each `classes*.dex`, applies the fixes below, appends the changed DEX files to the archive, and rewrites the central directory. Every other entry keeps its bytes and offset; zipalign in uber-apk-signer then drops the superseded copies. Each fix finds its code by structure, not by obfuscated class names, so it survives Photos updates; when it finds nothing, the build logs a warning (a GitHub Actions annotation in CI) and continues.
 
+Two kinds of fix run, in this order:
+
+1. **Same-size edits** (`mdd-config-namespace`, `phenotype-provider-trust`, `mdd-owner-package`) change bytes in place in [`photosDexFixes.ts`](../src/core/photosDexFixes.ts) and need only Node.js.
+2. **dexlib2 rewrites** (`mdd-model-groups`, `editor-feature-gates`) add classes and methods, which an in-place edit cannot. [`dexRewrite.ts`](../src/core/dexRewrite.ts) runs [`src/java/MddModelDefaults.java`](../src/java/MddModelDefaults.java) with the Java source launcher and the Morphe CLI JAR (`tools/morphe-cli.jar` bundles dexlib2 and smali) over every DEX file the first stage leaves behind. It needs a JDK, not only a JRE. If Java or the JAR is missing or the tool fails, the build warns (`<fix id>: skipped. <reason>`), keeps the in-place fixes and goes on. The tool reloads each DEX it writes and decodes the instructions of every class it changed before it reports success, and `dexRewrite.ts` checks the DEX header and checksum again.
+
 Photos downloads its on-device ML models (Magic Eraser, Unblur, editor effects and others) with Mobile Data Download (MDD). MDD keeps a registry of file groups in `shared_prefs/gms_icing_mdd_groups.xml`, and a group only downloads after it is registered. On a GmsCore build the registry stays empty because of three separate problems, which the three fixes below remove in order. The chain was traced on a device with a debugger attached to a debuggable copy of the build (6 of 7 populators run, none reached `addFileGroup`) and confirmed by the result: after all three fixes the registry holds 21 groups, all owned by `app.morphe.android.apps.photos`, and 93 model files (about 403 MB) download over Wi-Fi.
 
-Each fix is a same-size edit, so instruction addresses do not move and branch targets, try ranges and debug info stay valid. The DEX checksum and signature are recomputed.
+Each of these three fixes is a same-size edit, so instruction addresses do not move and branch targets, try ranges and debug info stay valid. The DEX checksum and signature are recomputed.
 
 #### `mdd-config-namespace`: read the stock configuration namespace
 
@@ -111,10 +116,64 @@ if-eqz v3, :else         # becomes:  goto/16 :else
 
 A method qualifies only if it loads the `wrong owner package` log message, the `if-nez` before it tests `getPackageName().equals(owner)`, and the branch two instructions earlier is a bit test (`and-int*`) followed by `if-eqz` to a forward target that precedes the join point.
 
+#### `mdd-model-groups`: register the model groups the server configuration leaves out
+
+After the three fixes above, the configuration MicroG-RE delivers lists 28 of the 38 model groups that Photos 8.3.0 knows, and the registry holds 21 of them. The populator that reads the group list (flag `3015`) and then one flag per group passes no default, so these ten groups are never registered:
+
+`portrait_segmenter`, `portrait_preprocessed_image`, `landscape_preprocessed2_image`, `sky_preprocessed3_image`, `preprocessed6_image`, `preprocessed7_image`, `photos_landscape_enhance_video`, `buttercup`, `ninjask`, `foreground_object_segmentation`.
+
+The editor needs them. Portrait blur checks for `portrait_segmenter` and its preprocessing groups, finds them missing, and shows its "Install" dialog. Tapping Install runs the populators again, nothing registers, and the dialog comes back every time.
+
+Photos does ship a default definition for each group (name, download URLs, sizes, checksums) as the compiled default of the group's flag: 60 `Factory.i("<flag id>", parser, "<base64>")` calls in one static initializer. Only the populator ignores them. The rewrite sends the populator's two flag reads and its list read through a generated class `LmorpheMddDefaults;`:
+
+```java
+// flag(factory, id, null, parser): used for every group flag and for the list
+default = defaultFor(id);                 // base64 for the ten groups above, null for all others
+return default == null ? factory.d(id, null, parser) : factory.i(id, parser, default);
+// list(flag): the value of flag 3015
+return mergeFrom(flag.value, extraGroupList); // the ten flag ids appended
+```
+
+Groups the server does deliver behave as before. The tool finds the populator as the one method that calls the no-default factory exactly twice, takes the compiled defaults from the factory that has at least ten numeric-id-plus-base64 calls, and checks that every class, method and field the helper touches is `public` or lives in the root package, as Photos' classes do after R8 repackaging. If any check fails, it leaves the populator alone and records why in its output.
+
+On the test phone the registry grew from 21 to 31 groups, all owned by `app.morphe.android.apps.photos`, and the model files from 93 (403 MB) to 117 (468 MB).
+
+#### `editor-feature-gates`: show Magic Eraser and Unblur
+
+Editor tools appear only when their rollout switches are on. Photos declares each switch as a named flag with a `BooleanSupplier`:
+
+```java
+Flags.d("debug.photos.p_editr.unblur").i(supplier)
+```
+
+On this client the switches are off, so the Actions tab lists Portrait blur, Pop, Sharpen and Denoise but neither Magic Eraser nor Unblur, even with every model installed. Google made both tools available to every Photos user in May 2024 ([announcement](https://blog.google/products/photos/google-photos-editing-features-availability)), on devices that meet its minimums, but the server-side rollout switches do not reach a GmsCore client. The rewrite finds three switches by their stable `debug.photos.*` names and inserts a `new-instance` of a generated always-true `BooleanSupplier` (`LmorpheTrueSupplier;`) in front of the `i(BooleanSupplier)` call that follows each name:
+
+| Switch                                     | Effect                                                    |
+| :----------------------------------------- | :-------------------------------------------------------- |
+| `debug.photos.magic_eraser_on_3gb_devices` | Magic Eraser (`ERASE`), part of its availability check    |
+| `debug.photos.p_editr.unblur`              | Unblur                                                    |
+| `debug.photos.p_editr.unblr_all`           | Unblur on every device, not only recent Pixel generations |
+
+The names are the only thing this fix depends on. When Google renames a switch the build warns `gate <name> not found`.
+
+#### Verified on a device
+
+Samsung SM-A376U, Android 17, MicroG-RE 7.5.0, Photos 8.3.0.1035852144 with all five fixes, installed as a normal (not debuggable) build:
+
+- The Actions tab lists Magic Eraser, Unblur, Portrait blur and Pop.
+- Portrait blur opens with its Blur and Depth controls and no Install dialog.
+- Magic Eraser opens, and a tap on the photo produces an edit (Undo, Reset and Apply become active).
+- Unblur opens with a strength slider at 100 (checked on a debuggable build with the same DEX files). The effect on the image was not compared with Google's app.
+
+Not verified: result quality compared with Google's own app, other phones, other Photos versions, and any tool whose switch this build does not force.
+
 #### Limits
 
 - These fixes only help with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer. ReVanced GmsCore returns an empty configuration for every Photos namespace.
-- Only the groups that Google's flags deliver to the account register (21 on the test phone). The Persephone populators, which deliver the face-detector groups for on-phone face grouping, call Google's API with the app's package name and certificate and are not covered. People & pets for server-grouped accounts does not depend on any model.
+- The registry holds the groups that Google's flags deliver plus the ten above (31 on the test phone). The Persephone populators, which deliver the face-detector groups for on-phone face grouping, call Google's API with the app's package name and certificate and are not covered. People & pets for server-grouped accounts does not depend on any model.
+- Other editor tools whose rollout switches are off for this client (for example Face retouch, Move, Best Take and Zoom enhance) stay hidden. They were not examined, and this build forces only the three switches above.
+- Google lists minimum devices for both tools (3 GB RAM and Android 11; 4 GB RAM for the improved Unblur). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
+- `mdd-model-groups` and `editor-feature-gates` are tied to Photos' structure and to the `debug.photos.*` names. A new Photos version can break either one; the build then warns and ships without it.
 
 ### uber-apk-signer
 

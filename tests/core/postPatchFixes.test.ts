@@ -5,7 +5,9 @@ import os from 'os';
 import path from 'path';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
+import { spawnSync } from 'child_process';
 import { applyPostPatchFixes, PostPatchError } from '../../src/core/postPatchFixes.js';
+import { DEFAULT_MORPHE_CLI_JAR } from '../../src/core/dexRewrite.js';
 import {
   fixMddConfigNamespace,
   fixMddOwnerPackage,
@@ -16,6 +18,11 @@ import {
 const FIXTURE = path.join(__dirname, '..', 'fixtures', 'mdd-populator.dex');
 const OWNER_FIXTURE = path.join(__dirname, '..', 'fixtures', 'mdd-owner.dex');
 const PROVIDER_FIXTURE = path.join(__dirname, '..', 'fixtures', 'phenotype-provider.dex');
+const REWRITE_FIXTURE = path.join(__dirname, '..', 'fixtures', 'dex-rewrite.dex');
+/** The in-place fixes are tested without the fixes that rewrite DEX files with dexlib2 and Java. */
+const NO_REWRITE = { skipDexRewrite: true };
+const canRunTool =
+  spawnSync('javac', ['-version']).status === 0 && fs.existsSync(DEFAULT_MORPHE_CLI_JAR);
 let tmpDir: string;
 
 function dexWithoutLiteral(): Buffer {
@@ -64,7 +71,7 @@ describe('applyPostPatchFixes', () => {
       'classes4.dex': providerDex,
       'resources.arsc': arsc,
     });
-    const report = await applyPostPatchFixes(input, output);
+    const report = await applyPostPatchFixes(input, output, NO_REWRITE);
     expect(report.rewrittenEntries.sort()).toEqual([
       'classes2.dex',
       'classes3.dex',
@@ -96,7 +103,7 @@ describe('applyPostPatchFixes', () => {
     const input = path.join(tmpDir, 'partial.apk');
     const output = path.join(tmpDir, 'partial-out.apk');
     await buildApk(input, { 'classes.dex': fs.readFileSync(FIXTURE) });
-    const report = await applyPostPatchFixes(input, output);
+    const report = await applyPostPatchFixes(input, output, NO_REWRITE);
     expect(report.rewrittenEntries).toEqual(['classes.dex']);
     expect(report.warnings).toHaveLength(2);
     expect(report.warnings.some((w) => w.startsWith('mdd-owner-package: no matching code'))).toBe(
@@ -121,16 +128,82 @@ describe('applyPostPatchFixes', () => {
   it('fails clearly on files that are not APKs', async () => {
     const input = path.join(tmpDir, 'bogus.apk');
     await fsp.writeFile(input, 'not an apk');
-    await expect(applyPostPatchFixes(input, path.join(tmpDir, 'x.apk'))).rejects.toThrow(
-      PostPatchError,
-    );
+    await expect(
+      applyPostPatchFixes(input, path.join(tmpDir, 'x.apk'), NO_REWRITE),
+    ).rejects.toThrow(PostPatchError);
   });
 
   it('fails clearly on APKs without DEX files', async () => {
     const input = path.join(tmpDir, 'nodex.apk');
     await buildApk(input, { 'AndroidManifest.xml': Buffer.from('<manifest/>') });
-    await expect(applyPostPatchFixes(input, path.join(tmpDir, 'y.apk'))).rejects.toThrow(
-      /no classes\*\.dex/,
-    );
+    await expect(
+      applyPostPatchFixes(input, path.join(tmpDir, 'y.apk'), NO_REWRITE),
+    ).rejects.toThrow(/no classes\*\.dex/);
   });
+
+  it.skipIf(!canRunTool)(
+    'rewrites DEX files with dexlib2 after the in-place fixes, which it keeps',
+    async () => {
+      const input = path.join(tmpDir, 'rewrite.apk');
+      const output = path.join(tmpDir, 'rewrite-out.apk');
+      const populatorDex = fs.readFileSync(FIXTURE);
+      await buildApk(input, {
+        'classes.dex': fs.readFileSync(REWRITE_FIXTURE),
+        'classes2.dex': populatorDex,
+        'resources.arsc': Buffer.alloc(64, 1),
+      });
+      const report = await applyPostPatchFixes(input, output);
+      const byId = (id: string) => report.fixes.find((f) => f.id === id)!;
+      expect(byId('mdd-model-groups')).toMatchObject({
+        dexEntries: ['classes.dex'],
+        methods: ['LPopulator;->register'],
+      });
+      expect(byId('editor-feature-gates')).toMatchObject({
+        dexEntries: ['classes.dex'],
+        methods: ['LGates;-><clinit>'],
+      });
+      expect(byId('mdd-config-namespace').dexEntries).toEqual(['classes2.dex']);
+      expect(report.rewrittenEntries.sort()).toEqual(['classes.dex', 'classes2.dex']);
+      const zip = new AdmZip(output);
+      const expectedPopulators = Buffer.from(populatorDex);
+      fixMddConfigNamespace(expectedPopulators);
+      expect(zip.readFile('classes2.dex')?.equals(expectedPopulators)).toBe(true);
+      expect(zip.readFile('classes.dex')?.includes(Buffer.from('LmorpheMddDefaults;'))).toBe(true);
+    },
+    120_000,
+  );
+
+  it('keeps the in-place fixes and warns when Java is unavailable', async () => {
+    const input = path.join(tmpDir, 'nojava.apk');
+    const output = path.join(tmpDir, 'nojava-out.apk');
+    await buildApk(input, { 'classes.dex': fs.readFileSync(FIXTURE) });
+    const report = await applyPostPatchFixes(input, output, {
+      morpheCliJar: REWRITE_FIXTURE,
+      javaBinary: path.join(__dirname, '..', 'fixtures', 'no-such-java'),
+    });
+    expect(report.rewrittenEntries).toEqual(['classes.dex']);
+    for (const id of ['mdd-model-groups', 'editor-feature-gates']) {
+      expect(report.fixes.find((f) => f.id === id)).toMatchObject({ methods: [] });
+      expect(report.warnings.some((w) => w.startsWith(`${id}: skipped. Java was not found`))).toBe(
+        true,
+      );
+    }
+  });
+
+  it.skipIf(!canRunTool)(
+    'warns when the code the rewrite targets is not in the APK',
+    async () => {
+      const input = path.join(tmpDir, 'norewrite.apk');
+      const output = path.join(tmpDir, 'norewrite-out.apk');
+      await buildApk(input, { 'classes.dex': fs.readFileSync(FIXTURE) });
+      const report = await applyPostPatchFixes(input, output);
+      for (const id of ['mdd-model-groups', 'editor-feature-gates']) {
+        expect(report.warnings.some((w) => w.startsWith(`${id}: no matching code found`))).toBe(
+          true,
+        );
+      }
+      expect(report.warnings.some((w) => w.startsWith('dex-rewrite: populator:'))).toBe(true);
+    },
+    120_000,
+  );
 });

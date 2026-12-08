@@ -363,7 +363,7 @@ async function packageMagiskModule(signedApkPath, outputZipPath, version) {
 }
 
 // --- Post-Patch DEX Compatibility Fixes ---
-async function runPostPatchFixes(inputApk, outputApk) {
+async function runPostPatchFixes(inputApk, outputApk, options = {}) {
   let mod;
   try {
     mod = await import('./dist/core/postPatchFixes.js');
@@ -373,7 +373,7 @@ async function runPostPatchFixes(inputApk, outputApk) {
         `first, or pass --skip-post-patch-fixes to build without them.`,
     );
   }
-  return mod.applyPostPatchFixes(inputApk, outputApk);
+  return mod.applyPostPatchFixes(inputApk, outputApk, options);
 }
 
 // Escapes a message for a GitHub Actions workflow command (::warning::...).
@@ -726,7 +726,8 @@ async function runPipeline() {
   } else {
     const fixedApk = path.join(TEMP_DIR, 'patched-fixed-unsigned.apk');
     if (fs.existsSync(fixedApk)) await fsp.unlink(fixedApk);
-    postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk);
+    // The Morphe CLI JAR doubles as the dexlib2 library for the fixes that rewrite DEX files (needs a JDK).
+    postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk, { morpheCliJar });
     apkToSign = fixedApk;
     for (const fix of postPatchReport.fixes) {
       if (fix.methods.length === 0) continue;

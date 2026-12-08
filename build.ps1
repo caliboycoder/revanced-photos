@@ -411,7 +411,7 @@ if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
     $origEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport
+        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport --morphe-cli-jar $MorpheCliJar
         $fixExitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $origEap

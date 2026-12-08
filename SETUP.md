@@ -8,7 +8,7 @@ Complete setup, build, and deployment instructions for the Morphe Google Photos 
 
 | Requirement             | Version              | Purpose                                                 |
 | :---------------------- | :------------------- | :------------------------------------------------------ |
-| Java (JDK/JRE)          | 64-bit Java 17 or 21 | Runs Morphe CLI and uber-apk-signer                     |
+| Java (JDK)              | 64-bit Java 17 or 21 | Runs Morphe CLI, uber-apk-signer and the dexlib2 fixes  |
 | Node.js + pnpm          | Node v20 LTS, pnpm 9 | Runs `build.mjs` and the post-patch DEX fixes           |
 | PowerShell _(optional)_ | 5.1 / Core 7+        | Runs `build.ps1` on Windows                             |
 | ADB                     | Platform Tools 34+   | Sideloads APKs to device                                |
@@ -44,7 +44,7 @@ pnpm install
 pnpm run build
 ```
 
-`build.ps1` warns and skips the fixes when Node.js or `dist/` is missing. `build.mjs` stops with an error instead; pass `--skip-post-patch-fixes` only for troubleshooting.
+`build.ps1` warns and skips the fixes when Node.js or `dist/` is missing. `build.mjs` stops with an error instead; pass `--skip-post-patch-fixes` only for troubleshooting. Two of the fixes (`mdd-model-groups`, `editor-feature-gates`) rewrite DEX files with dexlib2 from the Morphe CLI JAR through `src/java/MddModelDefaults.java`, so they need a JDK, not only a JRE. Without one the build warns and leaves them out; the APK still builds, but Magic Eraser and Unblur stay hidden and Portrait blur cannot install its models.
 
 ### Option A: PowerShell (Windows)
 
