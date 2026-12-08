@@ -13,6 +13,13 @@
     "minSupportedVersion": "6.0.0.0",
     "targetArchitecture": "universal"
   },
+  "gmsCore": {
+    "name": "MicroG-RE",
+    "releasesUrl": "https://github.com/MorpheApp/MicroG-RE/releases",
+    "minVersion": "7.5.0",
+    "packageName": "app.revanced.android.gms",
+    "reason": "7.5.0 is the first release whose Phenotype sync works for patched Google apps (MicroG-RE PRs #350 and #392). ReVanced GmsCore returns empty Phenotype configurations, which leaves Photos on compiled-in defaults and without its on-device model catalogue."
+  },
   "spoofConfig": {
     "targetDevice": "Pixel XL",
     "manufacturer": "Google",
@@ -38,7 +45,7 @@
       {
         "name": "GmsCore support",
         "aliases": ["gmscore-support", "MicroG support", "GmsCore Support"],
-        "description": "Redirects Play Services authorization and sync calls to MicroG / GmsCore (app.revanced.android.gms) for non-root Google account login."
+        "description": "Redirects Play Services authorization and sync calls to MicroG-RE (app.revanced.android.gms) for Google account login."
       }
     ],
     "optional": [

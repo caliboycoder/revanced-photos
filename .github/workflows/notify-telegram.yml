@@ -116,15 +116,25 @@ jobs:
           APK_BYTES="$(jq -r --arg n "$APK_NAME" '[.assets[] | select(.name == $n)][0].size' release.json)"
           APK_MB="$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.1f", b / 1048576 }')"
 
-          # Version and checksum come from release-meta.json (written by build.mjs) when it is attached.
+          # Version, checksum and the required GmsCore come from release-meta.json (written by
+          # build.mjs) when it is attached.
           VERSION=""
           SHA256=""
+          GMS_NAME=""
+          GMS_URL=""
+          GMS_MIN=""
           if jq -e '.assets[] | select(.name == "release-meta.json")' release.json > /dev/null; then
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern release-meta.json --output meta.json
             VERSION="$(jq -r '.version // empty' meta.json)"
             SHA256="$(jq -r --arg n "$APK_NAME" '.assets.primaryApk | select(.fileName == $n) | .sha256 // empty' meta.json)"
+            GMS_NAME="$(jq -r '.gmsCore.name // empty' meta.json)"
+            GMS_URL="$(jq -r '.gmsCore.releasesUrl // empty' meta.json)"
+            GMS_MIN="$(jq -r '.gmsCore.minVersion // empty' meta.json)"
           fi
           VERSION="${VERSION:-${TAG#v}}"
+          GMS_NAME="${GMS_NAME:-MicroG-RE}"
+          GMS_URL="${GMS_URL:-https://github.com/MorpheApp/MicroG-RE/releases}"
+          GMS_MIN="${GMS_MIN:-7.5.0}"
 
           # Tapping this opens Obtainium's "add app" screen for this repo (the page falls back to a
           # "get Obtainium" prompt when the app is not installed).
@@ -135,9 +145,10 @@ jobs:
             printf '<b>Google Photos %s</b>\n' "$(printf '%s' "$VERSION" | esc)"
             printf 'Patched build with the Pixel XL spoof for unlimited original-quality backup.\n\n'
             printf '<b>Install</b>\n'
-            printf '1. Install GmsCore (<a href="https://github.com/ReVanced/GmsCore/releases">ReVanced GmsCore</a>) and sign in.\n'
+            printf '1. Install <a href="%s">%s</a> %s or newer and sign in. Uninstall ReVanced GmsCore first if you have it; it leaves on-device editing tools and other server-controlled features off.\n' \
+              "$(printf '%s' "$GMS_URL" | esc)" "$(printf '%s' "$GMS_NAME" | esc)" "$(printf '%s' "$GMS_MIN" | esc)"
             printf '2. Install the APK: <code>%s</code>\n' "$(printf '%s' "$APK_NAME" | esc)"
-            printf '3. Set Google Photos and GmsCore battery mode to Unrestricted.\n\n'
+            printf '3. Set Google Photos and %s battery mode to Unrestricted.\n\n' "$(printf '%s' "$GMS_NAME" | esc)"
             printf '<b>Download</b>\n'
             printf '<a href="%s">APK (%s MB)</a> | <a href="%s">Release page</a>\n' "$APK_URL" "$APK_MB" "$RELEASE_URL"
             if [ -n "$SHA256" ]; then
