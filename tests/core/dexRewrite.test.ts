@@ -5,6 +5,7 @@ import { spawnSync } from 'child_process';
 import {
   DEFAULT_MORPHE_CLI_JAR,
   DexRewriteError,
+  DROPPED_EFFECTS,
   FORCED_GATES,
   MODEL_GROUPS,
   rewriteDexFiles,
@@ -89,6 +90,25 @@ describe('rewriteDexFiles', () => {
         invokes(output, 'LPopulator;', 'single').some((i) => i.includes('->fromProvider')),
       ).toBe(true);
 
+      // MOVE and TWEAK are removed from the set of supported effects: 13 adds become 11. The tool list enum
+      // that shares their names and the membership check that uses the result stay as they are.
+      expect(result.changes).toContainEqual({
+        dropEffect: 'MOVE',
+        in: 'LEffectSet;->build',
+        dex: 'classes.dex',
+      });
+      expect(result.changes).toContainEqual({
+        dropEffect: 'TWEAK',
+        in: 'LEffectSet;->build',
+        dex: 'classes.dex',
+      });
+      expect(
+        invokes(output, 'LEffectSet;', 'build').filter((i) => i.includes('LEffectSet;->add')),
+      ).toHaveLength(11);
+      expect(
+        invokes(output, 'LEffectSet;', 'hasMove').filter((i) => i.includes('->contains')),
+      ).toHaveLength(1);
+
       // Each forced gate gets the always-true supplier; the unrelated gate does not.
       const clinit = invokes(output, 'LGates;', '<clinit>');
       expect(clinit.filter((i) => i.includes('LmorpheTrueSupplier;-><init>'))).toHaveLength(2);
@@ -110,9 +130,11 @@ describe('rewriteDexFiles', () => {
       const result = await rewriteDexFiles(new Map([['classes.dex', input]]), {
         groups: ['sky_preprocessed3_image'],
         forceTrue: ['debug.photos.p_editr.unblur'],
+        dropEffects: ['MOVE'],
       });
       expect(result.changes).toEqual([
         { gate: 'debug.photos.p_editr.unblur', in: 'LGates;-><clinit>', dex: 'classes.dex' },
+        { dropEffect: 'MOVE', in: 'LEffectSet;->build', dex: 'classes.dex' },
         {
           populator: 'LPopulator;->register',
           dex: 'classes.dex',
@@ -120,8 +142,12 @@ describe('rewriteDexFiles', () => {
           flagIds: ['4165'],
         },
       ]);
-      const clinit = invokes(result.entries.get('classes.dex')!, 'LGates;', '<clinit>');
+      const output = result.entries.get('classes.dex')!;
+      const clinit = invokes(output, 'LGates;', '<clinit>');
       expect(clinit.filter((i) => i.includes('LmorpheTrueSupplier;-><init>'))).toHaveLength(1);
+      expect(
+        invokes(output, 'LEffectSet;', 'build').filter((i) => i.includes('LEffectSet;->add')),
+      ).toHaveLength(12);
     },
     120_000,
   );
@@ -139,6 +165,7 @@ describe('rewriteDexFiles', () => {
         'populator: no flag factory with compiled group defaults found',
       );
       for (const gate of FORCED_GATES) expect(result.notes).toContain(`gate ${gate} not found`);
+      expect(result.notes.some((n) => n.startsWith('effects: '))).toBe(true);
     },
     120_000,
   );
@@ -171,5 +198,6 @@ describe('rewriteDexFiles', () => {
   it('lists the model groups and gates the build relies on', () => {
     expect(MODEL_GROUPS).toContain('portrait_segmenter');
     expect(FORCED_GATES).toContain('debug.photos.p_editr.unblur');
+    expect(DROPPED_EFFECTS).toEqual(['MOVE', 'TWEAK']);
   });
 });

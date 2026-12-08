@@ -15,6 +15,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
@@ -34,6 +35,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -43,7 +45,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Fixes two ways Google Photos' on-device editing tools stay unavailable when the app runs on a
+ * Fixes three ways Google Photos' on-device editing tools stay unavailable or break when the app runs on a
  * GmsCore that is not Google's (MicroG-RE). Both are found by structure and by stable strings, never
  * by obfuscated names. The DEX files are rewritten with dexlib2; nothing else changes. Run by
  * src/core/dexRewrite.ts, which documents the surrounding build step.
@@ -62,8 +64,14 @@ import java.util.regex.Pattern;
  *    Flags.d("debug.photos.NAME").i(supplier). Forcing a gate replaces its supplier with
  *    LmorpheTrueSupplier;, which always answers true.
  *
+ * 3. Editor effects that must stay hidden. The editor builds its set of supported effect types in one method, with a
+ *    statement `set.add(Effect.X)` per effect, some behind the switches of (2). --drop-effects MOVE,TWEAK removes the
+ *    statements for those effects. R8 renames the constants, but the enum's static initializer passes their names to
+ *    the constructor, which maps each name to its field. Other enums can share the names (the tool list does); the
+ *    tool uses the one whose constants a method adds to a set.
+ *
  * Usage: java -cp morphe-cli.jar MddModelDefaults.java --out <dir> [--groups a,b,c]
- *            [--force-true name1,name2] [--context other.dex]... <dex>...
+ *            [--force-true name1,name2] [--drop-effects E1,E2] [--context other.dex]... <dex>...
  * Every input DEX is searched, and all of them are used for lookups across DEX files. Each input that
  * needed a change is written to <dir>/<same name>, reloaded and decoded again as a check. Prints one
  * JSON line: {"patched":bool,"changes":[...],"notes":[...]}. Exit code 0 when something was patched,
@@ -92,6 +100,7 @@ public class MddModelDefaults {
         File outDir = null;
         List<String> wanted = new ArrayList<>(Arrays.asList(DEFAULT_GROUPS));
         List<String> forceTrue = new ArrayList<>();
+        List<String> dropEffects = new ArrayList<>();
         List<File> context = new ArrayList<>();
         List<File> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
@@ -99,12 +108,13 @@ public class MddModelDefaults {
                 case "--out": outDir = new File(args[++i]); break;
                 case "--groups": wanted = new ArrayList<>(Arrays.asList(args[++i].split(","))); break;
                 case "--force-true": forceTrue = new ArrayList<>(Arrays.asList(args[++i].split(","))); break;
+                case "--drop-effects": dropEffects = new ArrayList<>(Arrays.asList(args[++i].split(","))); break;
                 case "--context": context.add(new File(args[++i])); break;
                 default: inputs.add(new File(args[i]));
             }
         }
         if (outDir == null || inputs.isEmpty()) {
-            System.err.println("usage: MddModelDefaults --out <dir> [--groups a,b] [--force-true n1,n2] [--context f]... <dex>...");
+            System.err.println("usage: MddModelDefaults --out <dir> [--groups a,b] [--force-true n1,n2] [--drop-effects E1,E2] [--context f]... <dex>...");
             System.exit(2);
         }
         outDir.mkdirs();
@@ -115,6 +125,8 @@ public class MddModelDefaults {
         for (File f : context) for (ClassDef c : DexFileFactory.loadDexFile(f, Opcodes.getDefault()).getClasses()) lookup.put(c.getType(), c);
 
         Plan plan = planPopulator(lookup, wanted);
+        String[] effectEnum = new String[1];
+        Map<String, String> effectFields = dropEffects.isEmpty() ? null : findEffectEnum(lookup, dropEffects, effectEnum);
         int patchedFiles = 0;
         for (File in : inputs) {
             DexBackedDexFile dex = DexFileFactory.loadDexFile(in, Opcodes.getDefault());
@@ -125,6 +137,7 @@ public class MddModelDefaults {
             try {
 
                 if (!forceTrue.isEmpty()) forceGates(dex, forceTrue, replaced, helperSources, tmp);
+                if (effectFields != null) dropEffects(dex, effectEnum[0], effectFields, dropEffects, replaced);
                 if (plan != null) patchPopulator(plan, dex, replaced, helperSources, tmp);
 
                 if (replaced.isEmpty()) continue;
@@ -152,6 +165,12 @@ public class MddModelDefaults {
         if (plan != null && report.stream().noneMatch(r -> r.contains("\"populator\""))) notes.add("populator: not patched");
         for (String g : forceTrue) {
             if (report.stream().noneMatch(r -> r.contains("\"gate\":\"" + g + "\""))) notes.add("gate " + g + " not found");
+        }
+        if (effectFields != null) {
+            if (report.stream().noneMatch(r -> r.contains("\"dropEffect\""))) notes.add("effects: no supported-effects builder found");
+            for (String e : dropEffects) {
+                if (effectFields.containsKey(e) && report.stream().noneMatch(r -> r.contains("\"dropEffect\":\"" + e + "\""))) notes.add("effect " + e + " was not removed");
+            }
         }
         if (patchedFiles == 0) {
             System.out.println("{\"patched\":false,\"changes\":[],\"notes\":" + json(new ArrayList<>(notes)) + "}");
@@ -221,6 +240,142 @@ public class MddModelDefaults {
         return done;
     }
 
+
+
+    // ---- 3. editor effects to hide ---------------------------------------------------------------
+
+    static final Pattern CONSTANT_NAME = Pattern.compile("^[A-Z][A-Z0-9_]*$");
+
+    /**
+     * Finds the enum of editor effect types and maps the name of each wanted constant to its field. R8 renames
+     * the fields but leaves the names, which the enum's static initializer passes to its constructor.
+     */
+    static Map<String, String> findEffectEnum(Map<String, ClassDef> lookup, List<String> names, String[] enumType) {
+        List<String> types = new ArrayList<>();
+        List<Map<String, String>> candidates = new ArrayList<>();
+        for (ClassDef c : lookup.values()) {
+            if ((c.getAccessFlags() & AccessFlags.ENUM.getValue()) == 0) continue;
+            for (Method m : c.getMethods()) {
+                if (!m.getName().equals("<clinit>") || m.getImplementation() == null) continue;
+                Map<String, String> byName = new HashMap<>();
+                String last = null;
+                int since = 99;
+                for (Instruction ins : m.getImplementation().getInstructions()) {
+                    Opcode op = ins.getOpcode();
+                    since++;
+                    if (op == Opcode.CONST_STRING || op == Opcode.CONST_STRING_JUMBO) {
+                        last = ((StringReference) ((ReferenceInstruction) ins).getReference()).getString();
+                        since = 0;
+                    } else if (op == Opcode.SPUT_OBJECT && last != null && since < 12) {
+                        FieldReference f = (FieldReference) ((ReferenceInstruction) ins).getReference();
+                        if (f.getDefiningClass().equals(c.getType()) && f.getType().equals(c.getType())
+                            && CONSTANT_NAME.matcher(last).matches()) byName.put(last, f.getName());
+                    }
+                }
+                if (byName.size() >= 10 && byName.keySet().containsAll(names)) { types.add(c.getType()); candidates.add(byName); }
+            }
+        }
+        // Several enums can list the same names (the editor's tool list does too). The effect types are the one
+        // whose constants a method adds, one statement each, to the set of supported effects.
+        int chosen = -1;
+        for (int i = 0; i < types.size(); i++) {
+            if (!hasBuilderMethod(lookup, types.get(i), new HashSet<>(candidates.get(i).values()))) continue;
+            if (chosen >= 0) { notes.add("effects: more than one enum is built into a set by a method"); return null; }
+            chosen = i;
+        }
+        if (chosen < 0) { notes.add("effects: no enum with the constants " + names + " is built into a set"); return null; }
+        enumType[0] = types.get(chosen);
+        return candidates.get(chosen);
+    }
+
+    static boolean hasBuilderMethod(Map<String, ClassDef> lookup, String enumType, Set<String> fieldNames) {
+        for (ClassDef c : lookup.values()) {
+            for (Method m : c.getMethods()) {
+                MethodImplementation impl = m.getImplementation();
+                if (impl == null || m.getName().equals("<clinit>") || !readsField(impl, enumType, fieldNames)) continue;
+                MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                if (statementAdds(mut.getInstructions(), enumType, Collections.emptyMap(), null, null) >= 8) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Removes `builder.add(Effect.NAME)` statements for the wanted effects from the method that builds the set of
+     * supported editor effects. That method is the one with at least eight such statements in a row of
+     * `sget-object <enum constant>; invoke-virtual {builder, constant}` whose result is not used.
+     */
+    static void dropEffects(DexBackedDexFile dex, String enumType, Map<String, String> fields, List<String> names,
+                            Map<String, ClassDef> replaced) {
+        Map<String, String> nameOfField = new HashMap<>();
+        for (String n : names) nameOfField.put(fields.get(n), n);
+        for (ClassDef c : dex.getClasses()) {
+            ClassDef base = replaced.getOrDefault(c.getType(), c);
+            List<Method> methods = new ArrayList<>();
+            boolean changed = false;
+            for (Method m : base.getMethods()) {
+                MethodImplementation impl = m.getImplementation();
+                if (impl == null || m.getName().equals("<clinit>") || !readsField(impl, enumType, nameOfField.keySet())) { methods.add(m); continue; }
+                MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                List<String> removed = removeEffectAdds(mut, enumType, nameOfField);
+                if (removed.isEmpty()) { methods.add(m); continue; }
+                for (String e : removed) report.add("{\"dropEffect\":\"" + e + "\",\"in\":\"" + c.getType() + "->" + m.getName() + "\",\"dex\":\"" + currentDex + "\"}");
+                changed = true;
+                methods.add(withImplementation(m, mut));
+            }
+            if (changed) replaced.put(c.getType(), withMethods(base, methods));
+        }
+    }
+
+    static boolean readsField(MethodImplementation impl, String type, Set<String> fieldNames) {
+        for (Instruction ins : impl.getInstructions()) {
+            if (ins.getOpcode() != Opcode.SGET_OBJECT) continue;
+            FieldReference f = (FieldReference) ((ReferenceInstruction) ins).getReference();
+            if (f.getDefiningClass().equals(type) && fieldNames.contains(f.getName())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Counts `sget-object <constant of enumType>; invoke {builder, constant}` statements whose result is unused. When
+     * `nameOfField` maps field names to effect names, the statements for those fields are appended to `drop`
+     * (instruction index) and `dropNames`.
+     */
+    static int statementAdds(List<BuilderInstruction> ins, String enumType, Map<String, String> nameOfField,
+                             List<Integer> drop, List<String> dropNames) {
+        int adds = 0;
+        for (int i = 0; i + 1 < ins.size(); i++) {
+            BuilderInstruction a = ins.get(i);
+            BuilderInstruction b = ins.get(i + 1);
+            if (a.getOpcode() != Opcode.SGET_OBJECT || !(b instanceof BuilderInstruction35c)) continue;
+            if (b.getOpcode() != Opcode.INVOKE_VIRTUAL && b.getOpcode() != Opcode.INVOKE_INTERFACE) continue;
+            FieldReference f = (FieldReference) ((ReferenceInstruction) a).getReference();
+            if (!f.getDefiningClass().equals(enumType) || !f.getType().equals(enumType)) continue;
+            BuilderInstruction35c call = (BuilderInstruction35c) b;
+            if (call.getRegisterCount() != 2 || call.getRegisterD() != ((OneRegisterInstruction) a).getRegisterA()) continue;
+            if (i + 2 < ins.size()) {
+                Opcode next = ins.get(i + 2).getOpcode();
+                if (next == Opcode.MOVE_RESULT || next == Opcode.MOVE_RESULT_OBJECT || next == Opcode.MOVE_RESULT_WIDE) continue;
+            }
+            adds++;
+            String wanted = nameOfField.get(f.getName());
+            if (wanted != null && drop != null) { drop.add(i); dropNames.add(wanted); }
+        }
+        return adds;
+    }
+
+    static List<String> removeEffectAdds(MutableMethodImplementation impl, String enumType, Map<String, String> nameOfField) {
+        List<BuilderInstruction> ins = impl.getInstructions();
+        List<Integer> drop = new ArrayList<>();
+        List<String> dropNames = new ArrayList<>();
+        int adds = statementAdds(ins, enumType, nameOfField, drop, dropNames);
+        if (adds < 8 || drop.isEmpty()) return new ArrayList<>();
+        for (int k = drop.size() - 1; k >= 0; k--) {
+            impl.removeInstruction(drop.get(k) + 1);
+            impl.removeInstruction(drop.get(k));
+        }
+        return dropNames;
+    }
 
     // ---- 1. populator defaults ----------------------------------------------------------------
 
@@ -421,12 +576,13 @@ public class MddModelDefaults {
         final String tn = p.target.getName();
         final Method tm = p.target;
         List<Method> methods = new ArrayList<>();
-        for (Method m : p.targetClass.getMethods()) {
+        ClassDef base = replaced.getOrDefault(p.targetClass.getType(), p.targetClass);
+        for (Method m : base.getMethods()) {
             if (m.getName().equals(tn) && m.getParameterTypes().equals(tm.getParameterTypes()) && m.getReturnType().equals(tm.getReturnType())) {
                 methods.add(withImplementation(m, impl));
             } else methods.add(m);
         }
-        replaced.put(p.targetClass.getType(), withMethods(p.targetClass, methods));
+        replaced.put(p.targetClass.getType(), withMethods(base, methods));
         if (helpersAdded.add(DEFAULTS_HELPER)) {
             helperSources.add(write(tmp, "LmorpheMddDefaults.smali", defaultsSmali(p.declaring, p.flagType, p.parser, p.iRef, p.dRef, p.listType,
                 p.idToDefault, p.nameField, p.parseMethod, p.valueMethod)));

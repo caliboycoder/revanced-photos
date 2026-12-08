@@ -13,6 +13,12 @@ targets, written from the instruction shapes, not copied from Photos:
   `portrait_segmenter` and `sky_preprocessed3_image`, are among the groups the tool registers.
 - `Populator`: `register` calls `fromProvider` twice and reads the list after the first call, like the
   populator in Photos. `single` calls it once and must stay untouched.
+- `Effect`, `EffectSet`: an enum of editor effect types whose constants R8 renamed to `a`, `b`, ... (the
+  static initializer still passes the names to the constructor) and a method that adds them to a set one
+  statement at a time, some behind switches. The tool removes the statements for `MOVE` and `TWEAK`.
+  `hasMove` reads the same constant and uses the result of the call; it must stay untouched.
+- `Tool`, `ToolList`: a second enum with some of the same constant names, like the editor's tool list. It
+  must not be mistaken for the effect types.
 - `GateBuilder`, `GateFlag`, `GateSupplier`, `Gates`: three named feature switches in a static
   initializer. Two are on the tool's list; `debug.photos.something_else` is not and must stay as it is.
 

@@ -41,17 +41,32 @@ export const MODEL_GROUPS: readonly string[] = [
 
 /**
  * Editor features that Google's servers switch on for every user but whose switches never reach a
- * GmsCore client: Magic Eraser (on devices with little memory), Unblur, and Unblur on every device.
+ * GmsCore client. Each name is a `debug.photos.*` switch (or `debug.enable_*`) in Photos 8.3.0:
+ * - Magic Eraser (`magic_eraser_on_3gb_devices`) and Unblur (`p_editr.unblur`, `p_editr.unblr_all`).
+ * - Face touch-up (`enable_face_retouch`). Needs the `face_retouch` model group.
+ * - Film effects Grain and Light leaks (`enable_enchilada_texture_effects_in_adjust_tab`), shown in the Adjust tab.
+ * - Magic Editor for devices outside the Pixel line (`udon_expansion_metered`, the switch named for the
+ *   Magic Editor expansion). It adds Auto Frame and also Move; see DROPPED_EFFECTS.
  */
 export const FORCED_GATES: readonly string[] = [
   'debug.photos.magic_eraser_on_3gb_devices',
   'debug.photos.p_editr.unblur',
   'debug.photos.p_editr.unblr_all',
+  'debug.photos.enable_face_retouch',
+  'debug.enable_enchilada_texture_effects_in_adjust_tab',
+  'debug.photos.udon_expansion_metered',
 ];
-
+/**
+ * Editor effects removed from the set of supported effects again. They share the Magic Editor switch with Auto
+ * Frame but do not work on this client: Move runs for about 90 seconds on the CPU and then fails with an
+ * exception, and Tweak has no screen of its own.
+ */
+export const DROPPED_EFFECTS: readonly string[] = ['MOVE', 'TWEAK'];
 export interface DexRewriteChange {
   /** Feature switch that was forced on. */
   gate?: string;
+  /** Editor effect that was removed from the supported set, for example `MOVE`. */
+  dropEffect?: string;
   /** Method whose code changed, for example `Lfoo;-><clinit>`. */
   in?: string;
   /** Populator that now falls back to the compiled model-group defaults. */
@@ -80,6 +95,8 @@ export interface DexRewriteOptions {
   groups?: readonly string[];
   /** Default: all FORCED_GATES. */
   forceTrue?: readonly string[];
+  /** Default: all DROPPED_EFFECTS. */
+  dropEffects?: readonly string[];
   /** The tool normally takes 10 to 20 seconds. Default: 10 minutes. */
   timeoutMs?: number;
 }
@@ -143,6 +160,7 @@ export async function rewriteDexFiles(
       (options.groups ?? MODEL_GROUPS).join(','),
       '--force-true',
       (options.forceTrue ?? FORCED_GATES).join(','),
+      ...dropArgs(options.dropEffects ?? DROPPED_EFFECTS),
       ...inputs,
     ];
     const { code, stdout, stderr } = await run(
@@ -174,6 +192,10 @@ export async function rewriteDexFiles(
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
+}
+
+function dropArgs(effects: readonly string[]): string[] {
+  return effects.length > 0 ? ['--drop-effects', effects.join(',')] : [];
 }
 
 function run(
