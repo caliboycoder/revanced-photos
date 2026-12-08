@@ -165,16 +165,16 @@ The names are the only thing this fix depends on. When Google renames a switch t
 
 Photos lists 52 editor tools. 41 were on after the model fixes; with this fix 47 are. These are the 11 that were off, and what happened when each was tried on the test phone:
 
-| Tool               | Result | Why                                                                                                                                                                                                                                |
-| :----------------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Face touch-up      | on     | Switch above. On a selfie it finds the face and offers Smooth, Under eyes, Irises, Teeth, Eyebrows and Lips. Its model group was already registered.                                                                               |
-| Grain, Light leaks | on     | Switch above. Both open; Light leaks offers four patterns. The two film "looks" that use them (`LOOKS_GRAINY_FILM`, `LOOKS_LIGHT_LEAK`) are switched on too, but were not found in the interface.                                  |
-| Auto Frame         | on     | Switch above. Generates reframed variants in about 20 seconds and offers Regenerate.                                                                                                                                               |
-| Move               | off    | The same switch enables it, but on the test phone it runs for about 90 seconds on the CPU and then fails with an exception. Removed from the supported set.                                                                        |
-| Tweak              | off    | No screen of its own. Removed with Move.                                                                                                                                                                                           |
-| Zoom Enhance       | off    | `debug.photos.kepler` makes the editor close with an error toast as soon as it opens. Its model group is about 330 MB (a 183 MB denoiser among the files); no download started in the two minutes after forcing the download jobs. |
-| Best Take          | off    | In 8.3.0 the editor entry is only offered on a Pixel 8 or newer in retail demo mode (`retaildemo.is_pixel_retail_mode`). The `fondue` switch is read but its value is ignored, so there is nothing to switch on.                   |
-| Ask Photos editing | off    | The editor offers it after an Ask Photos opt-in, which depends on the account and region. No editor switch was found for it, and it does not appear in the tool search.                                                            |
+| Tool               | Result | Why                                                                                                                                                                                                                                       |
+| :----------------- | :----- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Face touch-up      | on     | Switch above. On a selfie it finds the face and offers Smooth, Under eyes, Irises, Teeth, Eyebrows and Lips. Its model group was already registered.                                                                                      |
+| Grain, Light leaks | on     | Switch above. Both open; Light leaks offers four patterns. The two film "looks" that use them (`LOOKS_GRAINY_FILM`, `LOOKS_LIGHT_LEAK`) are switched on too, but were not found in the interface.                                         |
+| Auto Frame         | on     | Switch above. Generates reframed variants in 10 to 20 seconds and offers Regenerate. During one run the phone sent about 1.5 MB and received about 7 MB, against 0.01 MB when idle, so the generation appears to run on Google's servers. |
+| Move               | off    | The same switch enables it, but on the test phone it runs for about 90 seconds on the CPU and then fails with an exception. Removed from the supported set.                                                                               |
+| Tweak              | off    | No screen of its own. Removed with Move.                                                                                                                                                                                                  |
+| Zoom Enhance       | off    | `debug.photos.kepler` makes the editor close with an error toast as soon as it opens. Its model group is about 330 MB (a 183 MB denoiser among the files); no download started in the two minutes after forcing the download jobs.        |
+| Best Take          | off    | In 8.3.0 the editor entry is only offered on a Pixel 8 or newer in retail demo mode (`retaildemo.is_pixel_retail_mode`). The `fondue` switch is read but its value is ignored, so there is nothing to switch on.                          |
+| Ask Photos editing | off    | The editor offers it after an Ask Photos opt-in, which depends on the account and region. No editor switch was found for it, and it does not appear in the tool search.                                                                   |
 
 #### Verified on a device
 
@@ -192,6 +192,7 @@ Not verified: result quality compared with Google's own app, other phones, other
 
 - These fixes only help with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer. ReVanced GmsCore returns an empty configuration for every Photos namespace.
 - The registry holds the groups that Google's flags deliver plus the ten above (31 on the test phone). The Persephone populators, which deliver the face-detector groups for on-phone face grouping, call Google's API with the app's package name and certificate and are not covered. People & pets for server-grouped accounts does not depend on any model.
+- Auto Frame appears to send the photo to Google's servers. Google may limit how often a free account can use it (the switch is named `udon_expansion_metered`); that was not tested.
 - Google lists minimum devices for these tools (3 GB RAM and Android 11 for most; 4 GB RAM for the improved Unblur and Face touch-up). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
 - `mdd-model-groups` and `editor-feature-gates` are tied to Photos' structure and to the switch names. A new Photos version can break either one; the build then warns and ships without it.
 
