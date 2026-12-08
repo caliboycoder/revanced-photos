@@ -77,9 +77,10 @@ const REWRITE_FIXES: readonly RewriteFix[] = [
   {
     id: 'editor-feature-gates',
     title:
-      'Editor tools: switch on Magic Eraser and Unblur, whose rollout switches never reach a ' +
-      'GmsCore client',
-    methodOf: (change) => (change.gate ? change.in : undefined),
+      'Editor tools: switch on Magic Eraser, Unblur, Face touch-up, Auto Frame and the film ' +
+      'effects (Grain, Light leaks), whose rollout switches never reach a GmsCore client, and ' +
+      'keep Move off, which does not work there',
+    methodOf: (change) => (change.gate || change.dropEffect ? change.in : undefined),
   },
 ];
 

@@ -160,7 +160,7 @@ describe('applyPostPatchFixes', () => {
       });
       expect(byId('editor-feature-gates')).toMatchObject({
         dexEntries: ['classes.dex'],
-        methods: ['LGates;-><clinit>'],
+        methods: ['LGates;-><clinit>', 'LEffectSet;->build'],
       });
       expect(byId('mdd-config-namespace').dexEntries).toEqual(['classes2.dex']);
       expect(report.rewrittenEntries.sort()).toEqual(['classes.dex', 'classes2.dex']);

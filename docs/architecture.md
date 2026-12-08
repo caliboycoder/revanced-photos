@@ -138,7 +138,7 @@ Groups the server does deliver behave as before. The tool finds the populator as
 
 On the test phone the registry grew from 21 to 31 groups, all owned by `app.morphe.android.apps.photos`, and the model files from 93 (403 MB) to 117 (468 MB).
 
-#### `editor-feature-gates`: show Magic Eraser and Unblur
+#### `editor-feature-gates`: show the editor tools that Google's servers switch on
 
 Editor tools appear only when their rollout switches are on. Photos declares each switch as a named flag with a `BooleanSupplier`:
 
@@ -146,34 +146,54 @@ Editor tools appear only when their rollout switches are on. Photos declares eac
 Flags.d("debug.photos.p_editr.unblur").i(supplier)
 ```
 
-On this client the switches are off, so the Actions tab lists Portrait blur, Pop, Sharpen and Denoise but neither Magic Eraser nor Unblur, even with every model installed. Google made both tools available to every Photos user in May 2024 ([announcement](https://blog.google/products/photos/google-photos-editing-features-availability)), on devices that meet its minimums, but the server-side rollout switches do not reach a GmsCore client. The rewrite finds three switches by their stable `debug.photos.*` names and inserts a `new-instance` of a generated always-true `BooleanSupplier` (`LmorpheTrueSupplier;`) in front of the `i(BooleanSupplier)` call that follows each name:
+On this client the switches are off, so tools that Google offers to every Photos user (for example Magic Eraser and Unblur, available to everyone since [May 2024](https://blog.google/products/photos/google-photos-editing-features-availability), on devices that meet its minimums) stay hidden even with every model installed. The server-side rollout switches do not reach a GmsCore client. The rewrite finds switches by their stable names and inserts a `new-instance` of a generated always-true `BooleanSupplier` (`LmorpheTrueSupplier;`) in front of the `i(BooleanSupplier)` call that follows each name. It forces these six:
 
-| Switch                                     | Effect                                                    |
-| :----------------------------------------- | :-------------------------------------------------------- |
-| `debug.photos.magic_eraser_on_3gb_devices` | Magic Eraser (`ERASE`), part of its availability check    |
-| `debug.photos.p_editr.unblur`              | Unblur                                                    |
-| `debug.photos.p_editr.unblr_all`           | Unblur on every device, not only recent Pixel generations |
+| Switch                                                 | Effect                                                                               |
+| :----------------------------------------------------- | :----------------------------------------------------------------------------------- |
+| `debug.photos.magic_eraser_on_3gb_devices`             | Magic Eraser, part of its availability check                                         |
+| `debug.photos.p_editr.unblur`                          | Unblur                                                                               |
+| `debug.photos.p_editr.unblr_all`                       | Unblur on every device, not only recent Pixel generations                            |
+| `debug.photos.enable_face_retouch`                     | Face touch-up ("Touch Up" in Actions); also needs OpenGL support                     |
+| `debug.enable_enchilada_texture_effects_in_adjust_tab` | Light leaks and Grain in the Adjust tab                                              |
+| `debug.photos.udon_expansion_metered`                  | Magic Editor for devices outside the Pixel line; adds Auto Frame (Crop tab) and Move |
 
-The names are the only thing this fix depends on. When Google renames a switch the build warns `gate <name> not found`.
+The last switch also adds Move and an effect called Tweak, which do not work on this client. The set of supported effects is built by one method with a statement per effect. The tool's `--drop-effects MOVE,TWEAK` option removes those two statements. The enum constants are renamed by R8, but its static initializer still passes their names to the constructor, which is how the tool maps a name to its field. Another enum (the editor's tool list) has constants with the same names; the tool picks the enum whose constants are added, one statement each, to a set.
+
+The names are the only thing this fix depends on. When Google renames a switch the build warns `gate <name> not found`; when it cannot find the set builder it warns `effects: ...`.
+
+#### The 52 editor tools in Photos 8.3.0
+
+Photos lists 52 editor tools. 41 were on after the model fixes; with this fix 47 are. These are the 11 that were off, and what happened when each was tried on the test phone:
+
+| Tool               | Result | Why                                                                                                                                                                                                                                |
+| :----------------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Face touch-up      | on     | Switch above. On a selfie it finds the face and offers Smooth, Under eyes, Irises, Teeth, Eyebrows and Lips. Its model group was already registered.                                                                               |
+| Grain, Light leaks | on     | Switch above. Both open; Light leaks offers four patterns. The two film "looks" that use them (`LOOKS_GRAINY_FILM`, `LOOKS_LIGHT_LEAK`) are switched on too, but were not found in the interface.                                  |
+| Auto Frame         | on     | Switch above. Generates reframed variants in about 20 seconds and offers Regenerate.                                                                                                                                               |
+| Move               | off    | The same switch enables it, but on the test phone it runs for about 90 seconds on the CPU and then fails with an exception. Removed from the supported set.                                                                        |
+| Tweak              | off    | No screen of its own. Removed with Move.                                                                                                                                                                                           |
+| Zoom Enhance       | off    | `debug.photos.kepler` makes the editor close with an error toast as soon as it opens. Its model group is about 330 MB (a 183 MB denoiser among the files); no download started in the two minutes after forcing the download jobs. |
+| Best Take          | off    | In 8.3.0 the editor entry is only offered on a Pixel 8 or newer in retail demo mode (`retaildemo.is_pixel_retail_mode`). The `fondue` switch is read but its value is ignored, so there is nothing to switch on.                   |
+| Ask Photos editing | off    | The editor offers it after an Ask Photos opt-in, which depends on the account and region. No editor switch was found for it, and it does not appear in the tool search.                                                            |
 
 #### Verified on a device
 
 Samsung SM-A376U, Android 17, MicroG-RE 7.5.0, Photos 8.3.0.1035852144 with all five fixes, installed as a normal (not debuggable) build:
 
-- The Actions tab lists Magic Eraser, Unblur, Portrait blur and Pop.
+- The Actions tab lists Magic Eraser, Unblur, Touch Up, Portrait blur, Pop, Sharpen and Denoise. The Crop tab lists Auto Frame. The Adjust tab ends with Light leaks, Grain, Halation and Noise.
 - Portrait blur opens with its Blur and Depth controls and no Install dialog.
 - Magic Eraser opens, and a tap on the photo produces an edit (Undo, Reset and Apply become active).
-- Unblur opens with a strength slider at 100 (checked on a debuggable build with the same DEX files). The effect on the image was not compared with Google's app.
+- Unblur opens with a strength slider at 100. The effect on the image was not compared with Google's app.
+- Touch Up, Grain, Light leaks and Auto Frame open and work as described above. Edits were discarded and no photo was saved.
 
-Not verified: result quality compared with Google's own app, other phones, other Photos versions, and any tool whose switch this build does not force.
+Not verified: result quality compared with Google's own app, other phones, other Photos versions.
 
 #### Limits
 
 - These fixes only help with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer. ReVanced GmsCore returns an empty configuration for every Photos namespace.
 - The registry holds the groups that Google's flags deliver plus the ten above (31 on the test phone). The Persephone populators, which deliver the face-detector groups for on-phone face grouping, call Google's API with the app's package name and certificate and are not covered. People & pets for server-grouped accounts does not depend on any model.
-- Other editor tools whose rollout switches are off for this client (for example Face retouch, Move, Best Take and Zoom enhance) stay hidden. They were not examined, and this build forces only the three switches above.
-- Google lists minimum devices for both tools (3 GB RAM and Android 11; 4 GB RAM for the improved Unblur). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
-- `mdd-model-groups` and `editor-feature-gates` are tied to Photos' structure and to the `debug.photos.*` names. A new Photos version can break either one; the build then warns and ships without it.
+- Google lists minimum devices for these tools (3 GB RAM and Android 11 for most; 4 GB RAM for the improved Unblur and Face touch-up). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
+- `mdd-model-groups` and `editor-feature-gates` are tied to Photos' structure and to the switch names. A new Photos version can break either one; the build then warns and ships without it.
 
 ### uber-apk-signer
 

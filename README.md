@@ -28,7 +28,7 @@ Key design decisions:
 - **uber-apk-signer** — handles zipalign + v1/v2/v3 signing in one pass.
 - **Pixel XL spoofing** — injects `NEXUS_PRELOAD` and `marlin` build props for zero-quota uploads.
 - **GmsCore routing** — bypasses signature checks, routes auth to MicroG-RE (`app.revanced.android.gms`).
-- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the registration and download of Photos' on-device ML models (Portrait blur, Magic Eraser, Unblur, editor effects), the server configuration that model catalogue is read from, and the switches that show Magic Eraser and Unblur in the editor. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
+- **Post-patch DEX fixes** — repair Photos code that the package rename breaks and the patch bundle does not handle. Today that is the registration and download of Photos' on-device ML models (Portrait blur, Magic Eraser, Unblur, editor effects), the server configuration that model catalogue is read from, and the switches that show Magic Eraser, Unblur, Face touch-up, Auto Frame and the film effects (Grain, Light leaks) in the editor. See [docs/architecture.md](docs/architecture.md#post-patch-dex-fixes).
 
 ---
 
