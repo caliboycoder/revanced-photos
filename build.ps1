@@ -19,6 +19,17 @@
 .PARAMETER SkipPostPatchFixes
     Skips the DEX compatibility fixes applied after Morphe (troubleshooting only).
     The fixes need Node.js and the compiled TypeScript: run 'pnpm install' and 'pnpm run build' once.
+.PARAMETER SkipUpdater
+    Does not add the in-app "Check for updates" row (also SKIP_UPDATER=true).
+.PARAMETER RequireUpdater
+    Fails the build when the updater cannot be added. Always on in GitHub Actions.
+.PARAMETER UpdaterRepository
+    GitHub repository (owner/name) whose releases the updater installs.
+    Default: GITHUB_REPOSITORY, else the git origin (also UPDATER_REPOSITORY).
+.PARAMETER UpdaterCommitTime
+    Commit time (Unix seconds) to embed. Default: the time of HEAD (also UPDATER_COMMIT_TIME).
+.PARAMETER UpdaterTag
+    Update from this release tag instead of the latest release. For test builds (also UPDATER_TAG).
 .PARAMETER KeystorePath
     Optional path to a custom .jks or .keystore file.
 .EXAMPLE
@@ -46,6 +57,16 @@ param(
     [Parameter(Mandatory = $false)]
     [switch]$SkipPostPatchFixes,
 
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipUpdater,
+    [Parameter(Mandatory = $false)]
+    [switch]$RequireUpdater,
+    [Parameter(Mandatory = $false)]
+    [string]$UpdaterRepository = "",
+    [Parameter(Mandatory = $false)]
+    [string]$UpdaterCommitTime = "",
+    [Parameter(Mandatory = $false)]
+    [string]$UpdaterTag = "",
     [Parameter(Mandatory = $false)]
     [string]$KeystorePath = ""
 )
@@ -398,6 +419,7 @@ Log-Success "Morphe patching completed successfully. Patched APK generated."
 Log-Header "Step 4b: Post-Patch Compatibility Fixes"
 
 $ApkToSign = $TempPatchedApk
+$PostPatchData = $null
 $PostPatchCli = Join-Path $ScriptDir "dist/cli/postPatchFixes.js"
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
@@ -408,10 +430,21 @@ if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
     $FixedApk = Join-Path $TempDir "patched-fixed-unsigned.apk"
     $FixReport = Join-Path $TempDir "post-patch-report.json"
     if (Test-Path $FixedApk) { Remove-Item $FixedApk -Force }
+    # The in-app updater: which repository it reads releases from and which commit this build is.
+    $UpdaterArgs = @()
+    if ($SkipUpdater -or $env:SKIP_UPDATER -eq "true") {
+        Log-Warn "Skipping the in-app updater (-SkipUpdater or SKIP_UPDATER=true)."
+    } else {
+        $UpdaterArgs += "--updater"
+        if ($UpdaterRepository) { $UpdaterArgs += @("--updater-repository", $UpdaterRepository) }
+        if ($UpdaterCommitTime) { $UpdaterArgs += @("--updater-commit-time", $UpdaterCommitTime) }
+        if ($UpdaterTag) { $UpdaterArgs += @("--updater-tag", $UpdaterTag) }
+        if ($RequireUpdater -or $env:GITHUB_ACTIONS -eq "true") { $UpdaterArgs += "--require-updater" }
+    }
     $origEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport --morphe-cli-jar $MorpheCliJar
+        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport --morphe-cli-jar $MorpheCliJar @UpdaterArgs
         $fixExitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $origEap
@@ -421,6 +454,7 @@ if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
         exit 1
     }
     $ApkToSign = $FixedApk
+    if (Test-Path $FixReport) { $PostPatchData = Get-Content $FixReport -Raw | ConvertFrom-Json }
     Log-Success "Post-patch fixes applied (report: $FixReport)."
 }
 
@@ -571,6 +605,17 @@ $magiskSizeMB = if ($MagiskBuilt -and (Test-Path $MagiskZipDest)) { [math]::Roun
 $ReleaseTag   = "v$GPhotosVersion"
 $ReleaseTitle = "Google Photos v$GPhotosVersion • Pixel XL Unlimited Backup"
 $BuildDate    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+# What the in-app updater compares: Photos' version code and the commit this build is made from.
+$ApkVersionCode = $null
+$UpdaterCommitTimeMeta = $null
+$UpdaterCommitMeta = $null
+if ($PostPatchData) {
+    if ($PostPatchData.PSObject.Properties['versionCode']) { $ApkVersionCode = $PostPatchData.versionCode }
+    if ($PostPatchData.PSObject.Properties['updater']) {
+        $UpdaterCommitTimeMeta = $PostPatchData.updater.commitTime
+        if ($PostPatchData.updater.PSObject.Properties['commit']) { $UpdaterCommitMeta = $PostPatchData.updater.commit }
+    }
+}
 
 $ReleaseMeta = [ordered]@{
     appName      = "Google Photos"
@@ -579,6 +624,9 @@ $ReleaseMeta = [ordered]@{
     releaseTag   = $ReleaseTag
     releaseTitle = $ReleaseTitle
     buildDate    = $BuildDate
+    versionCode  = $ApkVersionCode
+    commitTime   = $UpdaterCommitTimeMeta
+    commit       = $UpdaterCommitMeta
     spoofTarget  = [ordered]@{
         manufacturer = $Config.spoofConfig.manufacturer
         model        = $Config.spoofConfig.model

@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import { logger } from '../utils/logger.js';
 import { DexFormatError } from '../utils/dex.js';
+import { readManifestInfo } from '../utils/axml.js';
 import {
   parseZip,
   readZipEntry,
@@ -20,6 +21,8 @@ import {
   DexRewriteOptions,
   rewriteDexFiles,
 } from './dexRewrite.js';
+import { prepareUpdater, UPDATER_ASSET, UpdaterConfig } from './updater.js';
+import { UpdaterBuildOptions } from './updaterBuild.js';
 
 /**
  * Fixes applied to the Morphe output before signing. Each one repairs something the GmsCore
@@ -93,15 +96,33 @@ export interface PostPatchFixReport {
   skipped?: string;
 }
 
-export interface PostPatchOptions extends DexRewriteOptions {
+export interface PostPatchOptions extends DexRewriteOptions, UpdaterBuildOptions {
   /** Leave out the fixes that need Java, without a warning. */
   skipDexRewrite?: boolean;
+  /**
+   * Add the in-app updater (see updater.ts). Without it the APK has no "Check for updates" row; the
+   * updater needs to know which repository publishes the updates and which commit this APK is.
+   */
+  updater?: UpdaterConfig;
+  /** Fail instead of warning when the updater cannot be added. */
+  requireUpdater?: boolean;
+  /** Produces the updater's DEX file instead of compiling src/android. For tests. */
+  buildUpdaterDex?: () => Promise<Buffer>;
 }
+
+export const UPDATER_FIX_ID = 'in-app-updater';
+const UPDATER_FIX_TITLE =
+  'In-app updates: a "Check for updates" row at the end of Settings that installs new releases ' +
+  'of this project from GitHub';
 
 export interface PostPatchReport {
   fixes: PostPatchFixReport[];
   rewrittenEntries: string[];
   warnings: string[];
+  /** Version code of the APK, when its manifest could be read. */
+  versionCode?: number;
+  /** The updater configuration that was asked for, and whether the updater was added. */
+  updater?: UpdaterConfig & { applied: boolean };
 }
 
 export class PostPatchError extends Error {
@@ -138,17 +159,25 @@ export async function applyPostPatchFixes(
     throw new PostPatchError(`${inputApk} contains no classes*.dex entries`);
   }
 
+  const withUpdater = !options.skipDexRewrite && options.updater !== undefined;
   const report: PostPatchReport = {
-    fixes: [...DEX_FIXES, ...(options.skipDexRewrite ? [] : REWRITE_FIXES)].map((f) => ({
-      id: f.id,
-      title: f.title,
-      dexEntries: [],
-      methods: [],
-    })),
+    fixes: [
+      ...[...DEX_FIXES, ...(options.skipDexRewrite ? [] : REWRITE_FIXES)].map((f) => ({
+        id: f.id,
+        title: f.title,
+        dexEntries: [] as string[],
+        methods: [] as string[],
+      })),
+      ...(withUpdater
+        ? [{ id: UPDATER_FIX_ID, title: UPDATER_FIX_TITLE, dexEntries: [], methods: [] }]
+        : []),
+    ],
     rewrittenEntries: [],
     warnings: [],
   };
   const replacements = new Map<string, Buffer>();
+  const additions = new Map<string, Buffer>();
+  const stored = new Set<string>();
 
   for (const entry of dexEntries) {
     const dex = readZipEntry(input, entry);
@@ -181,12 +210,32 @@ export async function applyPostPatchFixes(
     replacements,
   );
 
-  if (replacements.size === 0) {
+  const versionCode = readVersionCode(input, archive);
+  if (versionCode !== undefined) report.versionCode = versionCode;
+  if (withUpdater) {
+    await applyUpdaterFix(
+      options,
+      input,
+      archive,
+      new Map(dexEntries.map((e) => [e.name, replacements.get(e.name) ?? readZipEntry(input, e)])),
+      report,
+      { replacements, additions, stored },
+    );
+  }
+
+  if (options.updater) {
+    report.updater = { ...options.updater, applied: additions.has(UPDATER_ASSET) };
+  }
+
+  if (replacements.size === 0 && additions.size === 0) {
     await fs.copyFile(inputApk, outputApk);
   } else {
-    await writeParts(outputApk, replaceZipEntries(input, archive, replacements));
-    await verifyRewrittenApk(outputApk, replacements);
-    report.rewrittenEntries = [...replacements.keys()];
+    await writeParts(
+      outputApk,
+      replaceZipEntries(input, archive, replacements, { additions, stored }),
+    );
+    await verifyRewrittenApk(outputApk, replacements, additions, stored);
+    report.rewrittenEntries = [...replacements.keys(), ...additions.keys()];
   }
 
   for (const fix of report.fixes) {
@@ -245,17 +294,76 @@ async function applyRewriteFixes(
   }
 }
 
-/** Re-reads the written APK and checks every replaced entry round-trips byte for byte. */
+/** Re-reads the written APK and checks every replaced and added entry round-trips byte for byte. */
 async function verifyRewrittenApk(
   apkPath: string,
   replacements: ReadonlyMap<string, Buffer>,
+  additions: ReadonlyMap<string, Buffer> = new Map(),
+  stored: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   const output = await fs.readFile(apkPath);
   const archive = parseZip(output);
-  for (const [name, expected] of replacements) {
+  for (const [name, expected] of [...replacements, ...additions]) {
     const entry = archive.entries.find((e) => e.name === name);
     if (!entry || !readZipEntry(output, entry).equals(expected)) {
       throw new PostPatchError(`Verification of ${name} in ${apkPath} failed`);
     }
+    if (stored.has(name) && entry.method !== 0) {
+      throw new PostPatchError(`${name} in ${apkPath} should be stored uncompressed`);
+    }
+  }
+}
+
+/** Adds the in-app updater (see updater.ts), or records why it was left out. */
+async function applyUpdaterFix(
+  options: PostPatchOptions,
+  input: Buffer,
+  archive: ReturnType<typeof parseZip>,
+  dexFiles: ReadonlyMap<string, Buffer>,
+  report: PostPatchReport,
+  edits: {
+    replacements: Map<string, Buffer>;
+    additions: Map<string, Buffer>;
+    stored: Set<string>;
+  },
+): Promise<void> {
+  const fixReport = report.fixes.find((f) => f.id === UPDATER_FIX_ID)!;
+  const read = (name: string): Buffer => {
+    const entry = archive.entries.find((e) => e.name === name);
+    if (!entry) throw new PostPatchError(`The APK has no ${name}`);
+    return readZipEntry(input, entry);
+  };
+  const outcome = await prepareUpdater({
+    config: options.updater!,
+    manifest: edits.replacements.get('AndroidManifest.xml') ?? read('AndroidManifest.xml'),
+    arsc: edits.replacements.get('resources.arsc') ?? read('resources.arsc'),
+    dexFiles,
+    options,
+    ...(options.buildUpdaterDex ? { buildDex: options.buildUpdaterDex } : {}),
+  });
+  for (const note of outcome.notes) report.warnings.push(`${UPDATER_FIX_ID}: ${note}`);
+  if (!outcome.edits) {
+    const reason = outcome.skipped ?? 'unknown reason';
+    if (options.requireUpdater) {
+      throw new PostPatchError(`The in-app updater could not be added: ${reason}`);
+    }
+    fixReport.skipped = reason;
+    return;
+  }
+  for (const [name, data] of outcome.edits.replacements) edits.replacements.set(name, data);
+  for (const [name, data] of outcome.edits.additions) edits.additions.set(name, data);
+  for (const name of outcome.edits.stored) edits.stored.add(name);
+  fixReport.methods.push(...outcome.methods);
+  fixReport.dexEntries.push(...outcome.dexEntries);
+}
+
+/** The version code in the APK's binary manifest, or undefined when it cannot be read. */
+function readVersionCode(input: Buffer, archive: ReturnType<typeof parseZip>): number | undefined {
+  const entry = archive.entries.find((e) => e.name === 'AndroidManifest.xml');
+  if (!entry) return undefined;
+  try {
+    return readManifestInfo(readZipEntry(input, entry)).versionCode;
+  } catch {
+    return undefined;
   }
 }

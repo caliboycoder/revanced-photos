@@ -42,12 +42,14 @@ Key design decisions:
 | [`build.ps1`](build.ps1)                                   | Windows PowerShell build script with pre-flight checks and transcript logging                 |
 | [`build.mjs`](build.mjs)                                   | Cross-platform Node.js build runner (used by CI)                                              |
 | [`src/core/photosDexFixes.ts`](src/core/photosDexFixes.ts) | The post-patch DEX fixes                                                                      |
+| [`src/core/updater.ts`](src/core/updater.ts)               | Adds the in-app updater to the APK (see [Updating the app](#updating-the-app))                |
+| [`src/android/`](src/android)                              | Java sources of the updater screen, compiled into the APK at build time                       |
 
 ---
 
 ## Prerequisites
 
-- **Java**: 64-bit Java 17 or 21 on `PATH`. Use a JDK: two of the post-patch fixes run `src/java/MddModelDefaults.java` with the Java source launcher, which a JRE cannot do (the build then warns and skips them)
+- **Java**: 64-bit Java 17 or 21 on `PATH`. Use a JDK: two of the post-patch fixes run `src/java/MddModelDefaults.java` with the Java source launcher, and the in-app updater is compiled with `javac`. A JRE can do neither (the build then warns and skips them). The first build also downloads `android.jar` and R8 (about 50 MB) into `tools/`
 - **OS**: Windows 10/11, macOS, or Linux
 - **Node.js** v20+ and **pnpm** 9: runs `build.mjs` and the post-patch fixes (also used by `build.ps1` when present)
 - **PowerShell** _(optional, for `build.ps1`)_: 5.1 or Core 7+
@@ -124,6 +126,16 @@ Switching from ReVanced GmsCore (both use the package name `app.revanced.android
 adb install -r output/com.google.android.apps.photos-morphe-signed.apk
 ```
 
+### Updating the app
+
+Open Google Photos > profile picture > **Photos settings** > **Check for updates**. If this repository has a newer release, the dialog shows **Update available**; **Update** downloads it and Android asks you to confirm. The first time, Android also asks you to allow the app to install other apps ("Allow from this source"); the dialog takes you to that setting and carries on when you come back.
+
+- It only runs when you open that dialog. There are no background checks or notifications.
+- It installs releases of the repository that built your APK (a fork updates from the fork), never anything else, and refuses a download whose SHA-256 differs from the one in the release's `release-meta.json`.
+- Release APKs are signed with a debug key that is public, so Android's signature check cannot vouch for who built them; the trust is in GitHub and the account that publishes the releases. See [docs/architecture.md](docs/architecture.md#in-app-updater).
+- A release is newer when Photos' version is higher, or the version is the same and the release was built from a later commit of this repository.
+- Your current APK needs to have been built with the updater to show the row. The first such release has to be installed by hand.
+
 ### Battery Optimization
 
 Set both **Google Photos** and **MicroG-RE** to **Unrestricted** battery mode. On Xiaomi/MIUI, also enable **Autostart**. Without this, background backup will be killed.
@@ -151,21 +163,23 @@ Some accounts are grouped on the phone instead. Photos then downloads its face-d
 
 ## Troubleshooting
 
-| Symptom                                                           | Cause                                                         | Fix                                                                                              |
-| :---------------------------------------------------------------- | :------------------------------------------------------------ | :----------------------------------------------------------------------------------------------- |
-| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`             | Split APK downloaded                                          | Use a monolithic `nodpi` APK from APKMirror                                                      |
-| `java.lang.OutOfMemoryError: Java heap space`                     | Heap too small                                                | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                       |
-| `The post-patch fixes are not built`                              | `dist/` missing                                               | Run `pnpm install && pnpm run build`                                                             |
-| GmsCore not found / sign-in loops                                 | MicroG-RE missing or battery-killed                           | Install MicroG-RE, set battery to Unrestricted                                                   |
-| People & pets shows fewer people than expected                    | Google has not grouped them (check photos.google.com)         | Name the faces or add more photos, see [Face Groups](#face-groups-people--pets)                  |
-| Magic Eraser or editor effects unavailable, models never download | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes   | Install MicroG-RE 7.5.0+ and use a current release                                               |
-| Portrait blur asks to install its models again and again          | An APK without the model-group fix                            | Use a current release                                                                            |
-| `dex-rewrite` or `mdd-model-groups: skipped` warning in the build | Java is a JRE or missing, or `tools/morphe-cli.jar` is absent | Install a JDK 17+ and rerun; the APK still builds without those two fixes                        |
-| New UI, editing tools or other features missing vs. stock Photos  | No server-side configuration (ReVanced GmsCore)               | Install MicroG-RE 7.5.0+                                                                         |
-| Places / map views show a Play services error                     | No maps provider in GmsCore                                   | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key) |
-| Crash on launch (SIGSEGV / ClassNotFound)                         | Bad dex or ABI mismatch                                       | Verify input was `nodpi`; rebuild with `--clean`                                                 |
-| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                            | Broken signature                                              | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                         |
-| GitHub API 403                                                    | Rate limited                                                  | Set `GITHUB_TOKEN` environment variable                                                          |
+| Symptom                                                           | Cause                                                                                                       | Fix                                                                                              |
+| :---------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| `CRITICAL INTEGRITY REJECTION: ... is a split bundle`             | Split APK downloaded                                                                                        | Use a monolithic `nodpi` APK from APKMirror                                                      |
+| `java.lang.OutOfMemoryError: Java heap space`                     | Heap too small                                                                                              | Ensure 64-bit Java 17+; script sets `-Xmx4g` automatically                                       |
+| `The post-patch fixes are not built`                              | `dist/` missing                                                                                             | Run `pnpm install && pnpm run build`                                                             |
+| GmsCore not found / sign-in loops                                 | MicroG-RE missing or battery-killed                                                                         | Install MicroG-RE, set battery to Unrestricted                                                   |
+| People & pets shows fewer people than expected                    | Google has not grouped them (check photos.google.com)                                                       | Name the faces or add more photos, see [Face Groups](#face-groups-people--pets)                  |
+| Magic Eraser or editor effects unavailable, models never download | ReVanced GmsCore, an old MicroG-RE, or an APK without fixes                                                 | Install MicroG-RE 7.5.0+ and use a current release                                               |
+| Portrait blur asks to install its models again and again          | An APK without the model-group fix                                                                          | Use a current release                                                                            |
+| `dex-rewrite` or `mdd-model-groups: skipped` warning in the build | Java is a JRE or missing, or `tools/morphe-cli.jar` is absent                                               | Install a JDK 17+ and rerun; the APK still builds without those two fixes                        |
+| `in-app-updater: skipped` warning (error in GitHub Actions)       | No JDK, no network for the first `android.jar` download, no git origin, or Photos changed its Settings code | Read the reason in the warning; `--skip-updater` builds without it                               |
+| "Check for updates" says the latest release has no build info     | The release was built before the updater existed                                                            | Install a release built with the updater once, by hand                                           |
+| New UI, editing tools or other features missing vs. stock Photos  | No server-side configuration (ReVanced GmsCore)                                                             | Install MicroG-RE 7.5.0+                                                                         |
+| Places / map views show a Play services error                     | No maps provider in GmsCore                                                                                 | MicroG-RE 7.0.0+: pick a maps provider in its Location settings (some providers need an API key) |
+| Crash on launch (SIGSEGV / ClassNotFound)                         | Bad dex or ABI mismatch                                                                                     | Verify input was `nodpi`; rebuild with `--clean`                                                 |
+| `INSTALL_PARSE_FAILED_NO_CERTIFICATES`                            | Broken signature                                                                                            | Rebuild with `--clean`; uber-apk-signer handles v1/v2/v3                                         |
+| GitHub API 403                                                    | Rate limited                                                                                                | Set `GITHUB_TOKEN` environment variable                                                          |
 
 ---
 

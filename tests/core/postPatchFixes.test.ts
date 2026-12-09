@@ -6,7 +6,13 @@ import path from 'path';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
 import { spawnSync } from 'child_process';
-import { applyPostPatchFixes, PostPatchError } from '../../src/core/postPatchFixes.js';
+import {
+  applyPostPatchFixes,
+  PostPatchError,
+  UPDATER_FIX_ID,
+} from '../../src/core/postPatchFixes.js';
+import { readStringValues } from '../../src/utils/arsc.js';
+import { photosLikeTable } from '../helpers/arscBuilder.js';
 import { DEFAULT_MORPHE_CLI_JAR } from '../../src/core/dexRewrite.js';
 import {
   fixMddConfigNamespace,
@@ -123,7 +129,7 @@ describe('applyPostPatchFixes', () => {
     expect(report.rewrittenEntries).toEqual([]);
     expect(report.warnings.some((w) => w.includes('no matching code found'))).toBe(true);
     expect((await fsp.readFile(output)).equals(await fsp.readFile(input))).toBe(true);
-  });
+  }, 120_000);
 
   it('fails clearly on files that are not APKs', async () => {
     const input = path.join(tmpDir, 'bogus.apk');
@@ -206,4 +212,135 @@ describe('applyPostPatchFixes', () => {
     },
     120_000,
   );
+});
+
+describe('applyPostPatchFixes with the in-app updater', () => {
+  const MANIFEST = fs.readFileSync(
+    path.join(__dirname, '..', 'fixtures', 'photos-AndroidManifest.xml'),
+  );
+  const HOOK_DEX = fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'settings-hook.dex'));
+  const UPDATER = {
+    repository: 'caliboycoder/revanced-photos',
+    commitTime: 1796771749,
+    commit: 'bc102ea',
+  };
+  const FAKE_DEX = Buffer.from('dex\n035\0 pretend this is the updater');
+
+  it.skipIf(!canRunTool)(
+    'adds the updater: its DEX, its settings, the Settings row and the row title',
+    async () => {
+      const input = path.join(tmpDir, 'updater-in.apk');
+      const output = path.join(tmpDir, 'updater-out.apk');
+      await buildApk(input, {
+        'AndroidManifest.xml': MANIFEST,
+        'classes.dex': HOOK_DEX,
+        'resources.arsc': photosLikeTable(),
+      });
+      const report = await applyPostPatchFixes(input, output, {
+        updater: UPDATER,
+        requireUpdater: true,
+        buildUpdaterDex: () => Promise.resolve(FAKE_DEX),
+      });
+      const fix = report.fixes.find((f) => f.id === UPDATER_FIX_ID)!;
+      expect(fix.skipped).toBeUndefined();
+      expect(fix.methods).toEqual(
+        expect.arrayContaining([
+          'LSettingsModel;-><clinit>',
+          'LSettingsModel;->rows',
+          'LHandler;->open',
+        ]),
+      );
+      expect(fix.dexEntries.sort()).toEqual(['classes.dex', 'classes2.dex']);
+      expect(report.rewrittenEntries.sort()).toEqual([
+        'AndroidManifest.xml',
+        'assets/photos-updater.json',
+        'classes.dex',
+        'classes2.dex',
+        'resources.arsc',
+      ]);
+
+      const apk = new AdmZip(output);
+      expect(apk.readFile('classes2.dex')!.equals(FAKE_DEX)).toBe(true);
+      expect(JSON.parse(apk.readFile('assets/photos-updater.json')!.toString())).toEqual(UPDATER);
+      expect(apk.readFile('classes.dex')!.equals(HOOK_DEX)).toBe(false);
+      expect(apk.readFile('AndroidManifest.xml')!.equals(MANIFEST)).toBe(false);
+      const arsc = apk.readFile('resources.arsc')!;
+      expect(readStringValues(arsc, 'photos_settings_internal')).toEqual(['Check for updates']);
+      // Android needs the resource table stored uncompressed.
+      expect(apk.getEntry('resources.arsc')!.header.method).toBe(0);
+    },
+    120_000,
+  );
+
+  it.skipIf(!canRunTool)(
+    'fails when the updater is required and the Settings code is not there',
+    async () => {
+      const input = path.join(tmpDir, 'updater-missing-in.apk');
+      await buildApk(input, {
+        'AndroidManifest.xml': MANIFEST,
+        'classes.dex': fs.readFileSync(FIXTURE),
+        'resources.arsc': photosLikeTable(),
+      });
+      await expect(
+        applyPostPatchFixes(input, path.join(tmpDir, 'updater-missing-out.apk'), {
+          updater: UPDATER,
+          requireUpdater: true,
+          buildUpdaterDex: () => Promise.resolve(FAKE_DEX),
+        }),
+      ).rejects.toThrow(/in-app updater could not be added: .*Settings screen code was not found/);
+    },
+    120_000,
+  );
+
+  it.skipIf(!canRunTool)(
+    'warns and leaves the updater out when it is not required',
+    async () => {
+      const input = path.join(tmpDir, 'updater-optional-in.apk');
+      const output = path.join(tmpDir, 'updater-optional-out.apk');
+      await buildApk(input, {
+        'AndroidManifest.xml': MANIFEST,
+        'classes.dex': fs.readFileSync(FIXTURE),
+        'resources.arsc': photosLikeTable(),
+      });
+      const report = await applyPostPatchFixes(input, output, {
+        updater: UPDATER,
+        buildUpdaterDex: () => Promise.resolve(FAKE_DEX),
+      });
+      const fix = report.fixes.find((f) => f.id === UPDATER_FIX_ID)!;
+      expect(fix.skipped).toContain('Settings screen code was not found');
+      expect(report.warnings.some((w) => w.startsWith(`${UPDATER_FIX_ID}: skipped.`))).toBe(true);
+      const apk = new AdmZip(output);
+      expect(apk.getEntry('classes2.dex')).toBeNull();
+      expect(apk.getEntry('assets/photos-updater.json')).toBeNull();
+      expect(apk.readFile('AndroidManifest.xml')!.equals(MANIFEST)).toBe(true);
+    },
+    120_000,
+  );
+
+  it('does not report the updater unless it is configured', async () => {
+    const input = path.join(tmpDir, 'no-updater-in.apk');
+    await buildApk(input, {
+      'AndroidManifest.xml': MANIFEST,
+      'classes.dex': fs.readFileSync(FIXTURE),
+    });
+    const report = await applyPostPatchFixes(
+      input,
+      path.join(tmpDir, 'no-updater-out.apk'),
+      NO_REWRITE,
+    );
+    expect(report.fixes.some((f) => f.id === UPDATER_FIX_ID)).toBe(false);
+  });
+
+  it('leaves the updater out together with the other Java fixes when those are skipped', async () => {
+    const input = path.join(tmpDir, 'skip-java-in.apk');
+    await buildApk(input, {
+      'AndroidManifest.xml': MANIFEST,
+      'classes.dex': fs.readFileSync(FIXTURE),
+    });
+    const report = await applyPostPatchFixes(input, path.join(tmpDir, 'skip-java-out.apk'), {
+      ...NO_REWRITE,
+      updater: UPDATER,
+    });
+    expect(report.fixes.some((f) => f.id === UPDATER_FIX_ID)).toBe(false);
+  });
 });

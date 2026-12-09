@@ -48,6 +48,11 @@ function parseArgs() {
     skipDownload: false,
     skipMagisk: false,
     skipPostPatchFixes: false,
+    skipUpdater: false,
+    requireUpdater: false,
+    updaterRepository: '',
+    updaterCommitTime: '',
+    updaterTag: '',
     keystorePath: '',
     verbose: false,
     help: false,
@@ -60,6 +65,11 @@ function parseArgs() {
     else if (arg === '--skip-download') options.skipDownload = true;
     else if (arg === '--skip-magisk') options.skipMagisk = true;
     else if (arg === '--skip-post-patch-fixes') options.skipPostPatchFixes = true;
+    else if (arg === '--skip-updater') options.skipUpdater = true;
+    else if (arg === '--require-updater') options.requireUpdater = true;
+    else if (arg === '--updater-repository' && i + 1 < args.length) options.updaterRepository = args[++i];
+    else if (arg === '--updater-commit-time' && i + 1 < args.length) options.updaterCommitTime = args[++i];
+    else if (arg === '--updater-tag' && i + 1 < args.length) options.updaterTag = args[++i];
     else if (arg === '--verbose' || arg === '-v') options.verbose = true;
     else if ((arg === '--input' || arg === '-i') && i + 1 < args.length) {
       options.inputApk = args[++i];
@@ -92,6 +102,12 @@ Options:
   --skip-magisk           Skip building the root Magisk/KernelSU .zip module
   --skip-post-patch-fixes Skip the DEX compatibility fixes applied after Morphe
                           (also SKIP_POST_PATCH_FIXES=true). For troubleshooting only.
+  --skip-updater          Do not add the in-app "Check for updates" (also SKIP_UPDATER=true)
+  --require-updater       Fail the build when the updater cannot be added. Always on in GitHub Actions.
+  --updater-repository <owner/name>  GitHub repository the updater reads releases from
+                          (default: GITHUB_REPOSITORY, else the git origin; also UPDATER_REPOSITORY)
+  --updater-commit-time <unix-seconds>  Commit time to embed (default: time of HEAD; also UPDATER_COMMIT_TIME)
+  --updater-tag <tag>     Update from this release tag instead of the latest release (test builds)
   --keystore <path>       Path to custom signing keystore (.jks/.keystore)
   -v, --verbose           Enable verbose output
   -h, --help              Show this help message
@@ -376,6 +392,48 @@ async function runPostPatchFixes(inputApk, outputApk, options = {}) {
   return mod.applyPostPatchFixes(inputApk, outputApk, options);
 }
 
+// --- In-app updater settings ---
+function requireUpdater() {
+  return cliOpts.requireUpdater || process.env.GITHUB_ACTIONS === 'true';
+}
+// Which repository the updater reads releases from and which commit this build is; null when the
+// updater is switched off or cannot be configured (a failure in GitHub Actions, a warning elsewhere).
+async function resolveUpdaterSettings() {
+  if (cliOpts.skipUpdater || process.env.SKIP_UPDATER === 'true') {
+    logWarn('Skipping the in-app updater (--skip-updater or SKIP_UPDATER=true).');
+    return null;
+  }
+  const { resolveUpdaterConfig } = await import('./dist/core/updaterConfig.js');
+  const result = await resolveUpdaterConfig({
+    repository: cliOpts.updaterRepository,
+    commitTime: cliOpts.updaterCommitTime,
+    tag: cliOpts.updaterTag,
+  });
+  if (!result.config) {
+    if (requireUpdater()) throw new Error(`The in-app updater cannot be configured: ${result.reason}`);
+    logWarn(`The in-app updater is not added: ${result.reason}.`);
+    return null;
+  }
+  const { repository, commitTime, commit, tag } = result.config;
+  logInfo(
+    `In-app updater: releases of ${repository}${tag ? ` (pinned to ${tag})` : ''}, build of ` +
+      `${commit ?? 'unknown commit'} (${new Date(commitTime * 1000).toISOString()}).`,
+  );
+  return result.config;
+}
+// Version code of an APK, read from its binary manifest.
+async function readApkVersionCode(apkBytes) {
+  try {
+    const { parseZip, readZipEntry } = await import('./dist/utils/zip.js');
+    const { readManifestInfo } = await import('./dist/utils/axml.js');
+    const zip = parseZip(apkBytes);
+    const entry = zip.entries.find((e) => e.name === 'AndroidManifest.xml');
+    return entry ? readManifestInfo(readZipEntry(apkBytes, entry)).versionCode : null;
+  } catch (err) {
+    logWarn(`Could not read the version code of the APK (${err.message}).`);
+    return null;
+  }
+}
 // Escapes a message for a GitHub Actions workflow command (::warning::...).
 function githubAnnotation(level, title, message) {
   const escape = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
@@ -718,6 +776,7 @@ async function runPipeline() {
 
   let apkToSign = tempPatchedApk;
   let postPatchReport = null;
+  let updaterConfig = null;
   if (cliOpts.skipPostPatchFixes || process.env.SKIP_POST_PATCH_FIXES === 'true') {
     logWarn(
       'Skipping post-patch fixes. Photos will not register or download its on-device models ' +
@@ -727,7 +786,11 @@ async function runPipeline() {
     const fixedApk = path.join(TEMP_DIR, 'patched-fixed-unsigned.apk');
     if (fs.existsSync(fixedApk)) await fsp.unlink(fixedApk);
     // The Morphe CLI JAR doubles as the dexlib2 library for the fixes that rewrite DEX files (needs a JDK).
-    postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk, { morpheCliJar });
+    updaterConfig = await resolveUpdaterSettings();
+    postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk, {
+      morpheCliJar,
+      ...(updaterConfig ? { updater: updaterConfig, requireUpdater: requireUpdater() } : {}),
+    });
     apkToSign = fixedApk;
     for (const fix of postPatchReport.fixes) {
       if (fix.methods.length === 0) continue;
@@ -873,6 +936,10 @@ async function runPipeline() {
     releaseTag,
     releaseTitle,
     buildDate: buildIsoDate,
+    versionCode: await readApkVersionCode(fileData),
+    // Orders builds of the same Photos version; the in-app updater compares it with the installed build.
+    commitTime: updaterConfig ? updaterConfig.commitTime : null,
+    commit: updaterConfig && updaterConfig.commit ? updaterConfig.commit : null,
     spoofTarget: {
       manufacturer: config.spoofConfig.manufacturer,
       model: config.spoofConfig.model,

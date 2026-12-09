@@ -16,7 +16,7 @@ graph TD
     F --> G[Morphe CLI JVM Process with -Xmx4g Heap]
     G --> H[Smali Bytecode Modification and Resource Sanitization]
     H --> I[Compile Patched Multi-Dex and Modified Resources]
-    I --> P[Post-patch DEX fixes: dist/core/postPatchFixes.js]
+    I --> P[Post-patch DEX fixes and in-app updater: dist/core/postPatchFixes.js]
     P --> J[uber-apk-signer: ZipAlign + v1/v2/v3 Signing]
     J --> K[SHA-256 Digest Verification and Artifact Packaging]
     K --> L[Output: com.google.android.apps.photos-morphe-signed.apk]
@@ -195,6 +195,57 @@ Not verified: result quality compared with Google's own app, other phones, other
 - Auto Frame appears to send the photo to Google's servers. Google may limit how often a free account can use it (the switch is named `udon_expansion_metered`); that was not tested.
 - Google lists minimum devices for these tools (3 GB RAM and Android 11 for most; 4 GB RAM for the improved Unblur and Face touch-up). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
 - `mdd-model-groups` and `editor-feature-gates` are tied to Photos' structure and to the switch names. A new Photos version can break either one; the build then warns and ships without it.
+
+### In-app updater
+
+The patched Photos can update itself: Profile > Photos settings > **Check for updates** (the last row of the list). The row opens a dialog that reads the latest release of the GitHub repository that built the APK, offers the update when that release is newer, downloads it, checks it and hands it to Android's installer. Android shows its own "Update this app?" screen; nothing is installed without that confirmation. The updater contacts GitHub only while that dialog is open: no background checks, no notifications, no analytics.
+
+#### What an update is
+
+An APK carries `assets/photos-updater.json` (`{"repository", "commitTime", "commit", "tag"?}`), written by the build. `release-meta.json`, published with every release, carries Photos' `versionCode` and the same `commitTime`, the commit time of the HEAD commit the build was made from. A release is an update when:
+
+- its `versionCode` is higher than the installed one (a new Photos version), or
+- the `versionCode` is equal and its `commitTime` is later (this repository changed, for example a new fix).
+
+An equal build is not an update, and an older release is never offered, so a test build installed from a branch cannot be "downgraded" to the last release. The commit time rather than the build time keeps the weekly rebuild (cron) from offering a new 216 MB download every Sunday when nothing changed. The price: a rebuild of the same commit with newer Morphe patches is not offered; it arrives with the next commit or Photos version.
+
+#### Flow
+
+1. `GET https://github.com/<repository>/releases/latest/download/release-meta.json` (or `.../releases/download/<tag>/...` for a pinned test build). This is a plain download, not the GitHub API, so there is no rate limit and pre-releases and drafts are ignored.
+2. Compare as above. Up to date, or "Update available" with the version, date and size.
+3. On Android 8+ the app needs the user's "Install unknown apps" permission; if it is off the dialog opens that settings page and continues when the user returns.
+4. Download `releases/download/<releaseTag>/<assets.primaryApk.fileName>` to the app's cache. Size and SHA-256 must equal the values in `release-meta.json`, or the file is deleted and the update stops.
+5. Check the package: same package name, version code not lower, signing certificate shared with the installed app.
+6. Copy the APK into a `PackageInstaller` session and commit it; Android asks the user to confirm and replaces the app. The cache copy is deleted.
+
+Only HTTPS to `github.com` and `*.githubusercontent.com` (where GitHub redirects release downloads) is allowed, on every redirect hop, with at most five hops. Repository, tag and file names are validated against strict patterns before they go into a URL.
+
+#### Security
+
+Release APKs are signed with the debug key that uber-apk-signer embeds, unless the build is given a keystore (`KEYSTORE_BASE64`, see Keystore Management). That key is public, so the signature proves nothing about who built a file, and Android's own "same signer" rule is no protection against a malicious update. What the updater relies on instead is TLS to GitHub, the host allow-list, the SHA-256 from `release-meta.json`, and the security of the repository account that publishes the release. Signing releases with a private key would make the signature meaningful, but Android refuses to update an app signed with a different key, so everyone would have to uninstall once. That change is not made here.
+
+#### How it is built into the APK
+
+[`src/core/updater.ts`](../src/core/updater.ts) makes five edits as one step (`in-app-updater` in the build report); either all of them apply or none does. In CI a failure fails the build (`GITHUB_ACTIONS`), so a release can never ship without the updater by accident; locally it is a warning.
+
+| Edit                         | What                                                                                                                                                                                                                                                                                                                                             |
+| :--------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| New `classesN.dex`           | The Java sources in [`src/android`](../src/android) (framework classes only, no libraries) compiled with `javac --release 8` and D8. [`updaterBuild.ts`](../src/core/updaterBuild.ts) downloads `android.jar` (SDK platform 35) and R8 into `tools/` once and checks pinned SHA-256 values, so every machine builds the same DEX.                |
+| Manifest                     | `<activity>` for the updater (translucent theme, handles configuration changes itself) and `REQUEST_INSTALL_PACKAGES`. Added to the binary manifest by [`axml.ts`](../src/utils/axml.ts); existing string indexes do not move.                                                                                                                   |
+| `assets/photos-updater.json` | Repository, commit time, short commit hash, optional pinned tag.                                                                                                                                                                                                                                                                                 |
+| Settings row                 | Photos builds a Settings row for its own developers ("Internal", a dog icon) and never lists it in a release build. [`SettingsUpdateEntry.java`](../src/java/SettingsUpdateEntry.java) removes the null check that hides it, swaps its icon for the download icon and points the click handler, which starts `InternalActivity`, at the updater. |
+| Row title                    | The text of that row, `photos_settings_internal`, becomes "Check for updates". [`arsc.ts`](../src/utils/arsc.ts) appends the string to the resource table's global pool and points the one resource at it; no other string moves.                                                                                                                |
+
+The Settings code is found through things R8 cannot rename: the manifest-declared class `InternalActivity`, and the ids of the row's string and icon, looked up by resource name in `resources.arsc`. If Photos changes that code, the step reports why and, outside CI, the APK is built without the updater.
+
+`build.mjs` takes the repository from `GITHUB_REPOSITORY` (so a fork updates from its own releases), `UPDATER_REPOSITORY` or the git origin, and the commit time from HEAD. Overrides for test builds: `--updater-repository`, `--updater-commit-time`, `--updater-tag`; `--skip-updater` leaves the updater out.
+
+#### Tests
+
+- `src/android/test/UpdaterSelfTest.java` runs on a plain JVM against a local HTTP server: ordering of builds, URL allow-list, redirects, size and checksum checks, cancellation (run by `tests/core/updaterJava.test.ts`).
+- The TypeScript parts have unit tests with hand-built manifests, resource tables and a smali fixture of the Settings code.
+- On a phone (Samsung Galaxy A37, Android 17): the row appears with its title and icon; "Update available" appears for a release with a newer commit time; the download is installed through Android's confirmation screen and the installed APK is byte-identical to the release asset; afterwards the dialog says "up to date"; a missing release shows an error with "Try again"; a release whose checksum does not match is rejected before Android is asked anything.
+- Not verified: Android versions before 14, devices with a security setting that blocks installs from outside a store (Android reports that as a failure and the dialog says so), and the download of a release over a slow or interrupted connection.
 
 ### uber-apk-signer
 
