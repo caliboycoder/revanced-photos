@@ -195,60 +195,99 @@ export function readZipEntry(buf: Buffer, entry: ZipEntry): Buffer {
   return data;
 }
 
+export interface ZipRewriteOptions {
+  /** Entries that do not exist yet, by name. They are placed after the existing ones. */
+  additions?: ReadonlyMap<string, Buffer>;
+  /**
+   * Names of replaced or added entries to store uncompressed. resources.arsc has to stay stored for
+   * an app that targets Android 11 or newer. Stored data is not aligned here; zipalign does that.
+   */
+  stored?: ReadonlySet<string>;
+}
+
+// 1980-01-01 00:00, the date aapt2 gives the entries it writes.
+const DOS_TIME_DATE = Buffer.from([0x00, 0x00, 0x21, 0x00]);
+
 /**
- * Builds a new archive in which each named entry has the given uncompressed contents.
- * Returns the archive as a list of buffers to write in order (the first one is a view of the
- * input, not a copy).
+ * Builds a new archive in which each named entry has the given uncompressed contents, and in which
+ * the entries of `options.additions` exist. Replaced entries are deflated unless they are listed in
+ * `options.stored`. Returns the archive as a list of buffers to write in order (the first one is a
+ * view of the input, not a copy).
  */
 export function replaceZipEntries(
   buf: Buffer,
   archive: ZipArchive,
   replacements: ReadonlyMap<string, Buffer>,
+  options: ZipRewriteOptions = {},
 ): Buffer[] {
   const byName = new Map(archive.entries.map((e) => [e.name, e]));
   for (const name of replacements.keys()) {
     if (!byName.has(name)) throw new ZipFormatError(`No entry named ${name}`);
   }
+  const additions = options.additions ?? new Map<string, Buffer>();
+  for (const name of additions.keys()) {
+    if (byName.has(name)) throw new ZipFormatError(`Entry ${name} exists already`);
+    if (!/^[\x20-\x7e]+$/.test(name)) throw new ZipFormatError(`Entry name ${name} is not ASCII`);
+  }
+  const stored = options.stored ?? new Set<string>();
 
   const parts: Buffer[] = [buf.subarray(0, archive.entriesEnd)];
   let writeOffset = archive.entriesEnd;
-  const relocated = new Map<
-    string,
-    { offset: number; crc: number; compressedSize: number; size: number }
-  >();
+  interface Written {
+    offset: number;
+    crc: number;
+    compressedSize: number;
+    size: number;
+    method: number;
+  }
+  const relocated = new Map<string, Written>();
+
+  const append = (name: string, data: Buffer, flags: number, timeDate: Buffer): Written => {
+    const method = stored.has(name) ? METHOD_STORED : METHOD_DEFLATED;
+    const body = method === METHOD_STORED ? data : zlib.deflateRawSync(data, { level: 9 });
+    const crc = crc32(data);
+    const nameBytes = Buffer.from(name, 'utf8');
+
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(SIG_LOCAL_FILE_HEADER, 0);
+    local.writeUInt16LE(20, 4); // version needed: 2.0 (deflate)
+    local.writeUInt16LE(flags & ~FLAG_DATA_DESCRIPTOR, 6);
+    local.writeUInt16LE(method, 8);
+    timeDate.copy(local, 10, 0, 4); // modification time and date
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28); // no extra field
+    nameBytes.copy(local, 30);
+
+    if (writeOffset > 0xffffffff - local.length - body.length) {
+      throw new ZipFormatError('Rewritten archive would need ZIP64');
+    }
+    const written = {
+      offset: writeOffset,
+      crc,
+      compressedSize: body.length,
+      size: data.length,
+      method,
+    };
+    parts.push(local, body);
+    writeOffset += local.length + body.length;
+    return written;
+  };
 
   for (const entry of archive.entries) {
     const data = replacements.get(entry.name);
     if (!data) continue;
-    const compressed = zlib.deflateRawSync(data, { level: 9 });
-    const crc = crc32(data);
-    const name = Buffer.from(entry.name, 'utf8');
     const centralRecord = archive.centralDirectoryOffset + entry.centralRecordOffset;
-
-    const local = Buffer.alloc(30 + name.length);
-    local.writeUInt32LE(SIG_LOCAL_FILE_HEADER, 0);
-    local.writeUInt16LE(20, 4); // version needed: 2.0 (deflate)
-    local.writeUInt16LE(entry.flags & ~FLAG_DATA_DESCRIPTOR, 6);
-    local.writeUInt16LE(METHOD_DEFLATED, 8);
-    buf.copy(local, 10, centralRecord + 12, centralRecord + 16); // modification time and date
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28); // no extra field
-    name.copy(local, 30);
-
-    if (writeOffset > 0xffffffff - local.length - compressed.length) {
-      throw new ZipFormatError('Rewritten archive would need ZIP64');
-    }
-    relocated.set(entry.name, {
-      offset: writeOffset,
-      crc,
-      compressedSize: compressed.length,
-      size: data.length,
-    });
-    parts.push(local, compressed);
-    writeOffset += local.length + compressed.length;
+    relocated.set(
+      entry.name,
+      append(entry.name, data, entry.flags, buf.subarray(centralRecord + 12, centralRecord + 16)),
+    );
+  }
+  const added: { name: string; written: Written }[] = [];
+  for (const [name, data] of additions) {
+    added.push({ name, written: append(name, data, 0, DOS_TIME_DATE) });
   }
 
   const central = Buffer.from(
@@ -263,17 +302,39 @@ export function replaceZipEntries(
     const rec = entry.centralRecordOffset;
     central.writeUInt16LE(Math.max(20, central.readUInt16LE(rec + 6)), rec + 6);
     central.writeUInt16LE(entry.flags & ~FLAG_DATA_DESCRIPTOR, rec + 8);
-    central.writeUInt16LE(METHOD_DEFLATED, rec + 10);
+    central.writeUInt16LE(moved.method, rec + 10);
     central.writeUInt32LE(moved.crc, rec + 16);
     central.writeUInt32LE(moved.compressedSize, rec + 20);
     central.writeUInt32LE(moved.size, rec + 24);
     central.writeUInt32LE(moved.offset, rec + 42);
   }
+  const records = added.map(({ name, written }) => {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const rec = Buffer.alloc(46 + nameBytes.length);
+    rec.writeUInt32LE(SIG_CENTRAL_DIRECTORY, 0);
+    rec.writeUInt16LE(20, 4); // version made by
+    rec.writeUInt16LE(20, 6); // version needed
+    rec.writeUInt16LE(0, 8); // flags
+    rec.writeUInt16LE(written.method, 10);
+    DOS_TIME_DATE.copy(rec, 12, 0, 4);
+    rec.writeUInt32LE(written.crc, 16);
+    rec.writeUInt32LE(written.compressedSize, 20);
+    rec.writeUInt32LE(written.size, 24);
+    rec.writeUInt16LE(nameBytes.length, 28);
+    rec.writeUInt32LE(written.offset, 42);
+    nameBytes.copy(rec, 46);
+    return rec;
+  });
+  const centralAll = Buffer.concat([central, ...records]);
 
   const end = Buffer.from(archive.endRecord);
-  end.writeUInt32LE(central.length, 12);
+  const total = archive.entries.length + added.length;
+  if (total >= 0xffff) throw new ZipFormatError('Rewritten archive would need ZIP64');
+  end.writeUInt16LE(total, 8);
+  end.writeUInt16LE(total, 10);
+  end.writeUInt32LE(centralAll.length, 12);
   end.writeUInt32LE(writeOffset, 16);
-  parts.push(central, end);
+  parts.push(centralAll, end);
   return parts;
 }
 

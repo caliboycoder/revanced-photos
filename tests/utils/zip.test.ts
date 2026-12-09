@@ -104,6 +104,99 @@ describe('zip', () => {
     expect(adm.readFile('classes2.dex')?.equals(CONTENTS['classes2.dex']!.data)).toBe(true);
   });
 
+  it('keeps a replaced entry uncompressed when asked to, like resources.arsc', async () => {
+    const file = path.join(tmpDir, 'stored.zip');
+    await buildZip(file);
+    const buf = await fsp.readFile(file);
+    const arsc = Buffer.alloc(6000, 9);
+    const dex = Buffer.from('another dex '.repeat(400));
+    const result = Buffer.concat(
+      replaceZipEntries(
+        buf,
+        parseZip(buf),
+        new Map([
+          ['resources.arsc', arsc],
+          ['classes.dex', dex],
+        ]),
+        { stored: new Set(['resources.arsc']) },
+      ),
+    );
+    const entries = parseZip(result).entries;
+    const stored = entries.find((e) => e.name === 'resources.arsc')!;
+    expect(stored.method).toBe(0);
+    expect(stored.compressedSize).toBe(arsc.length);
+    expect(readZipEntry(result, stored).equals(arsc)).toBe(true);
+    expect(entries.find((e) => e.name === 'classes.dex')!.method).toBe(8);
+    expect(new AdmZip(result).readFile('resources.arsc')?.equals(arsc)).toBe(true);
+  });
+  it('adds new entries after the existing ones, stored or deflated', async () => {
+    const file = path.join(tmpDir, 'add.zip');
+    await buildZip(file);
+    const buf = await fsp.readFile(file);
+    const archive = parseZip(buf);
+    const newDex = Buffer.from('third dex '.repeat(300));
+    const asset = Buffer.from('{"repository":"o/r"}\n');
+    const result = Buffer.concat(
+      replaceZipEntries(buf, archive, new Map(), {
+        additions: new Map([
+          ['classes3.dex', newDex],
+          ['assets/photos-updater.json', asset],
+        ]),
+        stored: new Set(['assets/photos-updater.json']),
+      }),
+    );
+    const rewritten = parseZip(result);
+    expect(rewritten.entries.map((e) => e.name)).toEqual([
+      ...Object.keys(CONTENTS),
+      'classes3.dex',
+      'assets/photos-updater.json',
+    ]);
+    const dexEntry = rewritten.entries.find((e) => e.name === 'classes3.dex')!;
+    expect(dexEntry.method).toBe(8);
+    expect(readZipEntry(result, dexEntry).equals(newDex)).toBe(true);
+    const assetEntry = rewritten.entries.find((e) => e.name === 'assets/photos-updater.json')!;
+    expect(assetEntry.method).toBe(0);
+    expect(readZipEntry(result, assetEntry).equals(asset)).toBe(true);
+    // Existing entries keep their bytes and offsets, and an independent reader sees all of them.
+    for (const name of Object.keys(CONTENTS)) {
+      expect(rawEntry(result, name).offset).toBe(rawEntry(buf, name).offset);
+      expect(rawEntry(result, name).bytes.equals(rawEntry(buf, name).bytes)).toBe(true);
+    }
+    const adm = new AdmZip(result);
+    expect(adm.getEntries()).toHaveLength(Object.keys(CONTENTS).length + 2);
+    expect(adm.readFile('classes3.dex')?.equals(newDex)).toBe(true);
+    expect(adm.readFile('assets/photos-updater.json')?.equals(asset)).toBe(true);
+  });
+  it('replaces and adds in the same pass', async () => {
+    const file = path.join(tmpDir, 'both.zip');
+    await buildZip(file);
+    const buf = await fsp.readFile(file);
+    const result = Buffer.concat(
+      replaceZipEntries(buf, parseZip(buf), new Map([['classes.dex', Buffer.from('new')]]), {
+        additions: new Map([['classes4.dex', Buffer.from('four')]]),
+      }),
+    );
+    const adm = new AdmZip(result);
+    expect(adm.readFile('classes.dex')?.toString()).toBe('new');
+    expect(adm.readFile('classes4.dex')?.toString()).toBe('four');
+    expect(adm.getEntries()).toHaveLength(Object.keys(CONTENTS).length + 1);
+  });
+  it('refuses to add an entry that exists or has a name it cannot encode', async () => {
+    const file = path.join(tmpDir, 'bad-add.zip');
+    await buildZip(file);
+    const buf = await fsp.readFile(file);
+    const archive = parseZip(buf);
+    expect(() =>
+      replaceZipEntries(buf, archive, new Map(), {
+        additions: new Map([['classes.dex', Buffer.alloc(1)]]),
+      }),
+    ).toThrow(/exists already/);
+    expect(() =>
+      replaceZipEntries(buf, archive, new Map(), {
+        additions: new Map([['assets/\u00e9.json', Buffer.alloc(1)]]),
+      }),
+    ).toThrow(/not ASCII/);
+  });
   it('drops an APK signing block that sits before the central directory', async () => {
     const file = path.join(tmpDir, 'signed.zip');
     await buildZip(file);

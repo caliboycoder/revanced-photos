@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import {
+  addManifestEntries,
   inspectExtractNativeLibs,
+  readManifestInfo,
   setExtractNativeLibsFalse,
   AxmlEditError,
 } from '../../src/utils/axml.js';
@@ -380,5 +382,160 @@ describe('axml editor — setExtractNativeLibsFalse (modify-existing path)', () 
     const afterApp = findApplicationElement(modified);
     expect(afterApp.attrCount).toBe(beforeApp.attrCount);
     expect(afterApp.chunkSize).toBe(beforeApp.chunkSize);
+  });
+});
+
+interface ParsedElement {
+  tag: string;
+  depth: number;
+  attrs: Array<{ name: string; id: number; type: number; data: number; raw: string | null }>;
+}
+
+/** Every element of a binary manifest with its attributes, decoded independently of the editor. */
+function parseElements(buf: Buffer): ParsedElement[] {
+  const pool = readStringPool(buf, 8);
+  const rmOff = 8 + pool.chunkSize;
+  const rmSize = buf.readUInt32LE(rmOff + 4);
+  const ids: number[] = [];
+  for (let i = 0; i < (rmSize - 8) / 4; i++) ids.push(buf.readUInt32LE(rmOff + 8 + i * 4));
+  const out: ParsedElement[] = [];
+  let depth = 0;
+  for (const chunk of walkChunks(buf)) {
+    if (chunk.type === TYPE_XML_ELEMENT_END) depth--;
+    if (chunk.type !== TYPE_XML_ELEMENT_START) continue;
+    const count = buf.readUInt16LE(chunk.offset + 28);
+    const attrs: ParsedElement['attrs'] = [];
+    for (let i = 0; i < count; i++) {
+      const at = chunk.offset + 36 + i * 20;
+      const name = buf.readUInt32LE(at + 4);
+      const raw = buf.readUInt32LE(at + 8);
+      attrs.push({
+        name: pool.strings[name]!,
+        id: ids[name] ?? 0,
+        type: buf.readUInt8(at + 15),
+        data: buf.readUInt32LE(at + 16),
+        raw: raw === 0xffffffff ? null : pool.strings[raw]!,
+      });
+    }
+    out.push({ tag: pool.strings[buf.readUInt32LE(chunk.offset + 20)]!, depth, attrs });
+    depth++;
+  }
+  return out;
+}
+
+const attrValue = (e: ParsedElement, name: string) => e.attrs.find((a) => a.name === name);
+
+describe('readManifestInfo', () => {
+  it('reads the package, version code and version name', () => {
+    expect(readManifestInfo(fs.readFileSync(FIXTURE))).toEqual({
+      packageName: 'app.revanced.android.photos',
+      versionCode: 51726540,
+      versionName: '7.77.0.916869048',
+    });
+  });
+  it('rejects a buffer that is not a manifest', () => {
+    expect(() => readManifestInfo(Buffer.from('nope, not binary xml'))).toThrowError(AxmlEditError);
+  });
+});
+
+describe('addManifestEntries', () => {
+  const original = fs.readFileSync(FIXTURE);
+  const activity = {
+    name: 'dev.revancedphotos.updater.UpdateActivity',
+    exported: false,
+    theme: 0x01030010,
+    configChanges: 0x40007ff4,
+  };
+  const modified = addManifestEntries(original, {
+    permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
+    activities: [activity],
+  });
+  const before = parseElements(original);
+  const after = parseElements(modified);
+
+  it('keeps a well-formed file whose header records its length', () => {
+    expect(modified.readUInt16LE(0)).toBe(TYPE_HEADER);
+    expect(modified.readUInt32LE(4)).toBe(modified.length);
+    const chunks = walkChunks(modified);
+    expect(chunks.filter((c) => c.type === TYPE_XML_ELEMENT_START)).toHaveLength(
+      chunks.filter((c) => c.type === TYPE_XML_ELEMENT_END).length,
+    );
+    expect(readManifestInfo(modified)).toEqual(readManifestInfo(original));
+  });
+
+  it('appends strings without touching existing ones', () => {
+    const a = readStringPool(original, 8);
+    const b = readStringPool(modified, 8);
+    expect(b.strings.slice(0, a.strings.length)).toEqual(a.strings);
+    expect(b.strings.slice(a.strings.length).sort()).toEqual(
+      ['android.permission.REQUEST_INSTALL_PACKAGES', activity.name].sort(),
+    );
+    expect(b.isUtf8).toBe(a.isUtf8);
+  });
+
+  it('adds exactly one permission before <application> and one activity at its end', () => {
+    expect(after).toHaveLength(before.length + 2);
+    const permission = after.find(
+      (e) => attrValue(e, 'name')?.raw === 'android.permission.REQUEST_INSTALL_PACKAGES',
+    )!;
+    expect(permission.tag).toBe('uses-permission');
+    expect(permission.depth).toBe(1);
+    expect(permission.attrs).toHaveLength(1);
+    const appIndex = after.findIndex((e) => e.tag === 'application');
+    expect(after.indexOf(permission)).toBe(appIndex - 1);
+
+    const added = after.find((e) => attrValue(e, 'name')?.raw === activity.name)!;
+    expect(added.tag).toBe('activity');
+    expect(added.depth).toBe(2);
+    // It is the last child of <application>: nothing at depth 2 follows it.
+    const rest = after.slice(after.indexOf(added) + 1);
+    expect(rest.filter((e) => e.depth <= 2)).toHaveLength(0);
+  });
+
+  it('writes the activity attributes with the right types, sorted by resource id', () => {
+    const added = after.find((e) => attrValue(e, 'name')?.raw === activity.name)!;
+    expect(added.attrs.map((a) => [a.name, a.id])).toEqual([
+      ['theme', 0x01010000],
+      ['name', 0x01010003],
+      ['exported', 0x01010010],
+      ['configChanges', 0x0101001f],
+    ]);
+    expect(attrValue(added, 'theme')).toMatchObject({ type: 0x01, data: 0x01030010 });
+    expect(attrValue(added, 'exported')).toMatchObject({ type: 0x12, data: 0 });
+    expect(attrValue(added, 'configChanges')).toMatchObject({ type: 0x11, data: 0x40007ff4 });
+    expect(attrValue(added, 'name')?.type).toBe(0x03);
+  });
+
+  it('writes an exported activity as true', () => {
+    const out = addManifestEntries(original, { activities: [{ ...activity, exported: true }] });
+    const added = parseElements(out).find((e) => attrValue(e, 'name')?.raw === activity.name)!;
+    expect(attrValue(added, 'exported')?.data).toBe(0xffffffff);
+  });
+
+  it('leaves every other element as it was', () => {
+    const strip = (e: ParsedElement) => JSON.stringify([e.tag, e.depth, e.attrs]);
+    const kept = after.filter(
+      (e) =>
+        attrValue(e, 'name')?.raw !== activity.name &&
+        attrValue(e, 'name')?.raw !== 'android.permission.REQUEST_INSTALL_PACKAGES',
+    );
+    expect(kept.map(strip)).toEqual(before.map(strip));
+  });
+
+  it('skips a permission the manifest already requests', () => {
+    const out = addManifestEntries(original, { permissions: ['android.permission.INTERNET'] });
+    expect(out).toBe(original);
+  });
+
+  it('refuses an activity the manifest already declares', () => {
+    expect(() => addManifestEntries(modified, { activities: [activity] })).toThrowError(
+      /already declares/,
+    );
+  });
+
+  it('rejects a buffer that is not a manifest', () => {
+    expect(() => addManifestEntries(Buffer.from('nope, not binary xml'), {})).toThrowError(
+      AxmlEditError,
+    );
   });
 });

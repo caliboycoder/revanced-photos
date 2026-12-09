@@ -108,12 +108,12 @@ export class DexRewriteError extends Error {
   }
 }
 
-const EXIT_NOTHING_MATCHED = 3;
-const TAIL_CHARS = 2000;
+export const EXIT_NOTHING_MATCHED = 3;
+export const TAIL_CHARS = 2000;
 
-interface ToolOutput {
+interface ToolOutput<Change = DexRewriteChange> {
   patched: boolean;
-  changes: DexRewriteChange[];
+  changes: Change[];
   notes: string[];
 }
 
@@ -198,7 +198,8 @@ function dropArgs(effects: readonly string[]): string[] {
   return effects.length > 0 ? ['--drop-effects', effects.join(',')] : [];
 }
 
-function run(
+/** Runs a Java tool and collects its output. Used by every dexlib2 tool of the pipeline. */
+export function run(
   command: string,
   args: readonly string[],
   timeoutMs: number,
@@ -235,7 +236,8 @@ function run(
   });
 }
 
-function parseToolOutput(stdout: string): ToolOutput {
+/** Reads the one-line JSON result a dexlib2 tool prints last. */
+export function parseToolOutput<Change = DexRewriteChange>(stdout: string): ToolOutput<Change> {
   const line = stdout
     .split('\n')
     .map((l) => l.trim())
@@ -248,14 +250,15 @@ function parseToolOutput(stdout: string): ToolOutput {
   } catch {
     throw new DexRewriteError(`The tool printed an unreadable result: ${line.slice(0, 500)}`);
   }
-  const value = parsed as Partial<ToolOutput>;
+  const value = parsed as Partial<ToolOutput<Change>>;
   if (typeof value.patched !== 'boolean' || !Array.isArray(value.changes)) {
     throw new DexRewriteError(`The tool printed an unexpected result: ${line.slice(0, 500)}`);
   }
   return { patched: value.patched, changes: value.changes, notes: value.notes ?? [] };
 }
 
-function assertValidDex(name: string, data: Buffer): void {
+/** Throws when a DEX file written by a tool does not parse or fails its checksum. */
+export function assertValidDex(name: string, data: Buffer): void {
   if (!isValidDex(data) || data.readUInt32LE(8) !== adler32(data.subarray(12))) {
     throw new DexRewriteError(`${name} written by the tool is not a valid DEX file`);
   }
