@@ -15,9 +15,11 @@
   },
   "gmsCore": {
     "name": "MicroG-RE",
-    "releasesUrl": "https://github.com/MorpheApp/MicroG-RE/releases",
+    "releasesUrl": "https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2",
     "minVersion": "7.5.0",
+    "series": "7.x",
     "packageName": "app.revanced.android.gms",
+    "note": "MicroG-RE 8 and newer use the package name app.morphe.android.gms, so they do not work with this build. MicroG-RE 8 can stay installed next to 7.x.",
     "reason": "7.5.0 is the first release whose Phenotype sync works for patched Google apps (MicroG-RE PRs #350 and #392). ReVanced GmsCore returns empty Phenotype configurations, which leaves Photos on compiled-in defaults and without its on-device model catalogue."
   },
   "spoofConfig": {
@@ -72,18 +74,24 @@
   "toolchain": {
     "morpheCli": {
       "repo": "MorpheApp/morphe-cli",
+      "tag": "v2.6.3",
       "assetRegex": "^(morphe-cli|morphe-desktop|morphe-).*\\.jar$",
-      "fallbackDownloadUrl": "https://github.com/MorpheApp/morphe-cli/releases/latest"
+      "sha256": "21f8c7a3f92a809d1d0f1927e6cd132eb3c0b5cc044341f55a3892ae90254628",
+      "fallbackDownloadUrl": "https://github.com/MorpheApp/morphe-cli/releases/tag/v2.6.3"
     },
     "morphePatches": {
       "repo": "RookieEnough/De-Vanced",
+      "tag": "v1.6.6",
       "assetRegex": "^.*\\.mpp$",
-      "fallbackDownloadUrl": "https://github.com/RookieEnough/De-Vanced/releases/latest"
+      "sha256": "7e52b053db2cefcf0da3c0cce20460dae76f59d0eb535bbad1710b1005847a2e",
+      "fallbackDownloadUrl": "https://github.com/RookieEnough/De-Vanced/releases/tag/v1.6.6"
     },
     "uberApkSigner": {
       "repo": "patrickfav/uber-apk-signer",
+      "tag": "v1.3.0",
       "assetRegex": "^uber-apk-signer-.*\\.jar$",
-      "fallbackDownloadUrl": "https://github.com/patrickfav/uber-apk-signer/releases/latest"
+      "sha256": "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835",
+      "fallbackDownloadUrl": "https://github.com/patrickfav/uber-apk-signer/releases/tag/v1.3.0"
     }
   },
   "signing": {

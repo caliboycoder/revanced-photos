@@ -21,6 +21,7 @@ import {
   DexRewriteOptions,
   rewriteDexFiles,
 } from './dexRewrite.js';
+import { checkApkGmsCorePackage } from './gmsCorePackage.js';
 import { prepareUpdater, UPDATER_ASSET, UpdaterConfig } from './updater.js';
 import { UpdaterBuildOptions } from './updaterBuild.js';
 
@@ -108,6 +109,11 @@ export interface PostPatchOptions extends DexRewriteOptions, UpdaterBuildOptions
   requireUpdater?: boolean;
   /** Produces the updater's DEX file instead of compiling src/android. For tests. */
   buildUpdaterDex?: () => Promise<Buffer>;
+  /**
+   * The GmsCore package the APK has to be wired to (gmsCore.packageName in config.json). When set,
+   * the run fails if the Morphe output refers to another one; see gmsCorePackage.ts for why.
+   */
+  expectGmsCorePackage?: string;
 }
 
 export const UPDATER_FIX_ID = 'in-app-updater';
@@ -157,6 +163,10 @@ export async function applyPostPatchFixes(
   const dexEntries = archive.entries.filter((e) => DEX_ENTRY.test(e.name));
   if (dexEntries.length === 0) {
     throw new PostPatchError(`${inputApk} contains no classes*.dex entries`);
+  }
+  if (options.expectGmsCorePackage !== undefined) {
+    const check = checkApkGmsCorePackage(input, options.expectGmsCorePackage);
+    if (!check.ok) throw new PostPatchError(check.message);
   }
 
   const withUpdater = !options.skipDexRewrite && options.updater !== undefined;

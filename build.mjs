@@ -443,11 +443,16 @@ function githubAnnotation(level, title, message) {
 function gmsCoreInfo(config) {
   return {
     name: 'MicroG-RE',
-    releasesUrl: 'https://github.com/MorpheApp/MicroG-RE/releases',
+    releasesUrl: 'https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2',
     minVersion: '7.5.0',
+    series: '7.x',
     packageName: 'app.revanced.android.gms',
     ...(config.gmsCore || {}),
   };
+}
+// "7.5.0 or newer from the 7.x series": the series matters because MicroG-RE 8 uses another package.
+function gmsVersionText(gms) {
+  return `${gms.minVersion} or newer${gms.series ? ` from the ${gms.series} series` : ''}`;
 }
 
 // --- Release Notes Generator ---
@@ -491,7 +496,8 @@ function generateReleaseNotesMarkdown(meta) {
     ``,
     `### Install`,
     ``,
-    `1. Install [${gms.name}](${gms.releasesUrl}) **${gms.minVersion} or newer** and sign in to your Google account in it.`,
+    `1. Install [${gms.name}](${gms.releasesUrl}) **${gmsVersionText(gms)}** and sign in to your Google account in it.`,
+    ...(gms.note ? [`   ${gms.note}`] : []),
     `   If ReVanced GmsCore or another microG build is installed, uninstall it first. They share the package name \`${gms.packageName}\` and cannot be installed side by side.`,
     `2. Install the APK (\`adb install -r "${apkAsset.fileName}"\`). Root users can flash the Magisk/KernelSU \`.zip\` instead; ${gms.name} is still required.`,
     `3. Set both Google Photos and ${gms.name} battery mode to Unrestricted.`,
@@ -637,19 +643,54 @@ async function runPipeline() {
     uberSigner: 'latest',
   };
 
-  async function resolveAsset(repo, regexStr, destFileName, toolKey) {
+  // A tool is pinned to the release in config.json (toolchain.<tool>.tag) and, when sha256 is set,
+  // to that exact file. Pinning keeps a new upstream release from changing what this project ships
+  // (a patch bundle that moved to another MicroG-RE generation did exactly that once). Set
+  // TOOLCHAIN_LATEST=true to try the newest releases instead, for example before moving the pin.
+  const useLatestTools = process.env.TOOLCHAIN_LATEST === 'true';
+  class ToolIntegrityError extends Error {}
+  const sha256OfFile = (file) =>
+    new Promise((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      fs.createReadStream(file)
+        .on('data', (chunk) => hash.update(chunk))
+        .on('end', () => resolve(hash.digest('hex')))
+        .on('error', reject);
+    });
+
+  async function resolveAsset(spec, destFileName, toolKey) {
+    const { repo, assetRegex: regexStr } = spec;
+    const pinnedTag = useLatestTools ? '' : spec.tag || '';
+    const pinnedSha256 = pinnedTag && spec.sha256 ? String(spec.sha256).toLowerCase() : '';
     const destPath = path.join(TOOLS_DIR, destFileName);
+    // A cached file may stand in for a download only when it is the pinned file.
+    const cacheIsUsable = async () =>
+      fs.existsSync(destPath) && (!pinnedSha256 || (await sha256OfFile(destPath)) === pinnedSha256);
+
     if (cliOpts.skipDownload && fs.existsSync(destPath)) {
+      if (pinnedSha256) {
+        if ((await sha256OfFile(destPath)) === pinnedSha256) {
+          toolVersions[toolKey] = pinnedTag;
+        } else {
+          logWarn(
+            `[${repo}] The cached ${destFileName} is not the pinned ${pinnedTag}; using it because of --skip-download.`,
+          );
+        }
+      }
       logInfo(`[${repo}] Using cached asset: ${destFileName}`);
       return destPath;
     }
 
     const regex = new RegExp(regexStr, 'i');
-    logInfo(`Checking latest release for ${repo}...`);
+    logInfo(
+      pinnedTag
+        ? `Fetching pinned release ${pinnedTag} of ${repo}...`
+        : `Checking latest release for ${repo}...`,
+    );
 
     try {
       const release = await httpsGetJson(
-        `https://api.github.com/repos/${repo}/releases/latest`,
+        `https://api.github.com/repos/${repo}/releases/${pinnedTag ? `tags/${encodeURIComponent(pinnedTag)}` : 'latest'}`,
         githubToken,
       );
       if (release.tag_name && toolKey) {
@@ -658,9 +699,9 @@ async function runPipeline() {
       const asset = release.assets?.find((a) => regex.test(a.name));
 
       if (!asset) {
-        if (fs.existsSync(destPath)) {
+        if (await cacheIsUsable()) {
           logWarn(
-            `No asset matching '${regexStr}' in latest release. Using existing cached ${destFileName}.`,
+            `No asset matching '${regexStr}' in release ${release.tag_name}. Using existing cached ${destFileName}.`,
           );
           return destPath;
         }
@@ -673,11 +714,26 @@ async function runPipeline() {
         `Found asset: ${asset.name} (${(asset.size / 1024 / 1024).toFixed(2)} MB, Release: ${release.tag_name})`,
       );
       logInfo(`Downloading ${asset.name}...`);
-      await downloadFile(asset.browser_download_url, destPath, githubToken);
-      logSuccess(`Downloaded and cached: ${destFileName}`);
+      // Download next to the final name and move it into place only once it is verified, so a
+      // failed or tampered download never replaces a good cached file.
+      const partPath = `${destPath}.download`;
+      await downloadFile(asset.browser_download_url, partPath, githubToken);
+      if (pinnedSha256) {
+        const actual = await sha256OfFile(partPath);
+        if (actual !== pinnedSha256) {
+          await fsp.unlink(partPath).catch(() => {});
+          throw new ToolIntegrityError(
+            `${asset.name} of ${repo} ${release.tag_name} has SHA-256 ${actual}, but config.json pins ${pinnedSha256}. ` +
+              `Refusing to use it. If the pin was moved on purpose, update toolchain.${toolKey}.sha256 in config.json.`,
+          );
+        }
+      }
+      await fsp.rename(partPath, destPath);
+      logSuccess(`Downloaded and cached: ${destFileName}${pinnedSha256 ? ' (SHA-256 matches the pin)' : ''}`);
       return destPath;
     } catch (err) {
-      if (fs.existsSync(destPath)) {
+      if (err instanceof ToolIntegrityError) throw err;
+      if (await cacheIsUsable()) {
         logWarn(
           `GitHub resolution failed for ${repo} (${err.message}). Using local cache at ${destPath}.`,
         );
@@ -687,21 +743,14 @@ async function runPipeline() {
     }
   }
 
-  const morpheCliJar = await resolveAsset(
-    config.toolchain.morpheCli.repo,
-    config.toolchain.morpheCli.assetRegex,
-    'morphe-cli.jar',
-    'morpheCli',
-  );
+  const morpheCliJar = await resolveAsset(config.toolchain.morpheCli, 'morphe-cli.jar', 'morpheCli');
   const morphePatchesMpp = await resolveAsset(
-    config.toolchain.morphePatches.repo,
-    config.toolchain.morphePatches.assetRegex,
+    config.toolchain.morphePatches,
     'patches.mpp',
     'morphePatches',
   );
   const uberSignerJar = await resolveAsset(
-    config.toolchain.uberApkSigner.repo,
-    config.toolchain.uberApkSigner.assetRegex,
+    config.toolchain.uberApkSigner,
     'uber-apk-signer.jar',
     'uberSigner',
   );
@@ -789,6 +838,8 @@ async function runPipeline() {
     updaterConfig = await resolveUpdaterSettings();
     postPatchReport = await runPostPatchFixes(tempPatchedApk, fixedApk, {
       morpheCliJar,
+      // The build stops when the Morphe output is wired to another GmsCore package (see src/core/gmsCorePackage.ts).
+      expectGmsCorePackage: gmsCoreInfo(config).packageName,
       ...(updaterConfig ? { updater: updaterConfig, requireUpdater: requireUpdater() } : {}),
     });
     apkToSign = fixedApk;
@@ -1018,7 +1069,7 @@ async function runPipeline() {
 \x1b[32m======================================================================
   NEXT STEPS (DEPLOYMENT & STORAGE VERIFICATION)
 ======================================================================\x1b[0m
-\x1b[36m1. Install ${releaseMeta.gmsCore.name} ${releaseMeta.gmsCore.minVersion} or newer and sign in (uninstall ReVanced GmsCore first):
+\x1b[36m1. Install ${releaseMeta.gmsCore.name} ${gmsVersionText(releaseMeta.gmsCore)} and sign in (uninstall ReVanced GmsCore first):
    ${releaseMeta.gmsCore.releasesUrl}
 
 2. Sideload the signed APK to your Android device via ADB:
