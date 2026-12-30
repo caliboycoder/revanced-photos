@@ -18,6 +18,10 @@ import { hookSettingsEntry } from './updaterHook.js';
  * 4. Settings: the row that Photos builds for its own developers and never shows is switched on, given
  *    another icon and pointed at the updater's activity (src/java/SettingsUpdateEntry.java).
  * 5. resources.arsc: the title of that row, which has the text "Internal", says "Check for updates".
+ *
+ * The same DEX file and manifest edit also carry the Pixel tools (src/android/dev/revancedphotos/pixeltools):
+ * the screens that the "Pixel tools" button of the update dialogs opens. They reuse the updater's way in,
+ * so they exist exactly when the updater does.
  */
 
 /** The updater's activity, as the manifest and as a DEX type. */
@@ -25,6 +29,12 @@ export const UPDATE_ACTIVITY = 'dev.revancedphotos.updater.UpdateActivity';
 export const UPDATE_ACTIVITY_TYPE = 'Ldev/revancedphotos/updater/UpdateActivity;';
 /** The developer-only activity whose Settings row is reused. Declared in the manifest, so never obfuscated. */
 export const INTERNAL_ACTIVITY_TYPE = 'Lcom/google/android/apps/photos/settings/InternalActivity;';
+/** The Pixel tools' screens, in the order the manifest lists them. */
+export const TOOLS_ACTIVITIES = [
+  'dev.revancedphotos.pixeltools.ToolsActivity',
+  'dev.revancedphotos.pixeltools.LinksActivity',
+  'dev.revancedphotos.pixeltools.FolderActivity',
+] as const;
 export const UPDATER_ASSET = 'assets/photos-updater.json';
 export const ROW_TITLE = 'Check for updates';
 export const INSTALL_PERMISSION = 'android.permission.REQUEST_INSTALL_PACKAGES';
@@ -38,6 +48,11 @@ const NEW_ICON_RESOURCE = 'gs_download_vd_theme_24';
 const THEME_TRANSLUCENT_NO_TITLE_BAR = 0x01030010;
 /** The activity handles configuration changes itself, so its dialog survives rotation and theme changes. */
 const CONFIG_CHANGES = 0x40007ff4;
+/**
+ * @android:style/Theme.DeviceDefault: the Pixel tools screens are ordinary full screens with an action
+ * bar. Each one picks the light or dark variant in code (ToolActivity), so this only has to exist.
+ */
+const THEME_DEVICE_DEFAULT = 0x01030128;
 
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
@@ -176,9 +191,15 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
       theme: THEME_TRANSLUCENT_NO_TITLE_BAR,
       configChanges: CONFIG_CHANGES,
     };
+    const tools: ManifestActivity[] = TOOLS_ACTIVITIES.map((name) => ({
+      name,
+      exported: false,
+      theme: THEME_DEVICE_DEFAULT,
+      configChanges: CONFIG_CHANGES,
+    }));
     const manifest = addManifestEntries(input.manifest, {
       permissions: [INSTALL_PERMISSION],
-      activities: [activity],
+      activities: [activity, ...tools],
     });
     const arsc = replaceStringResource(input.arsc, TITLE_RESOURCE, ROW_TITLE).arsc;
 
@@ -202,7 +223,11 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
     return {
       ...outcome,
       edits,
-      methods: [...methods, `${UPDATE_ACTIVITY} (new)`],
+      methods: [
+        ...methods,
+        `${UPDATE_ACTIVITY} (new)`,
+        ...TOOLS_ACTIVITIES.map((name) => `${name} (new)`),
+      ],
       dexEntries: [...new Set([...hook.entries.keys(), dexName])],
     };
   } catch (error) {

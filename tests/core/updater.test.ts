@@ -8,6 +8,7 @@ import {
   prepareUpdater,
   ROW_TITLE,
   UPDATE_ACTIVITY,
+  TOOLS_ACTIVITIES,
   UPDATER_ASSET,
   updaterAsset,
   UpdaterConfig,
@@ -144,6 +145,16 @@ describe('prepareUpdater', () => {
       expect(holds(UPDATE_ACTIVITY)).toBe(true);
       expect(holds(INSTALL_PERMISSION)).toBe(true);
       expect(MANIFEST.includes(Buffer.from(UPDATE_ACTIVITY, 'utf16le'))).toBe(false);
+      // The Pixel tools' screens are declared too, so the "Pixel tools" button has somewhere to go.
+      expect(TOOLS_ACTIVITIES).toEqual([
+        'dev.revancedphotos.pixeltools.ToolsActivity',
+        'dev.revancedphotos.pixeltools.LinksActivity',
+        'dev.revancedphotos.pixeltools.FolderActivity',
+      ]);
+      for (const name of TOOLS_ACTIVITIES) {
+        expect(holds(name)).toBe(true);
+        expect(MANIFEST.includes(Buffer.from(name, 'utf16le'))).toBe(false);
+      }
 
       // The configuration says where to update from and which commit this is.
       expect(JSON.parse(edits.additions.get(UPDATER_ASSET)!.toString())).toEqual({
@@ -160,6 +171,7 @@ describe('prepareUpdater', () => {
           'LSettingsModel;->rows',
           'LHandler;->open',
           `${UPDATE_ACTIVITY} (new)`,
+          ...TOOLS_ACTIVITIES.map((name) => `${name} (new)`),
         ]),
       );
       expect(outcome.dexEntries.sort()).toEqual(['classes.dex', 'classes2.dex']);
