@@ -247,6 +247,18 @@ The Settings code is found through things R8 cannot rename: the manifest-declare
 - On a phone (Samsung Galaxy A37, Android 17): the row appears with its title and icon; "Update available" appears for a release with a newer commit time; the download is installed through Android's confirmation screen and the installed APK is byte-identical to the release asset; afterwards the dialog says "up to date"; a missing release shows an error with "Try again"; a release whose checksum does not match is rejected before Android is asked anything.
 - Not verified: Android versions before 14, devices with a security setting that blocks installs from outside a store (Android reports that as a failure and the dialog says so), and the download of a release over a slow or interrupted connection.
 
+### Pixel tools
+
+Screens in the patched Photos that bring photos and videos to Google Photos: `src/android/dev/revancedphotos/pixeltools`. They are compiled into the same DEX file as the updater and declared in the same manifest edit (`TOOLS_ACTIVITIES` in `src/core/updater.ts`), so they exist exactly when the updater does. The way in is the "Pixel tools" button of the update dialogs; the Settings row still opens "Check for updates" directly.
+
+- **No uploader of our own.** Every tool ends by opening Photos' own share target, `com.google.android.apps.photos.upload.intent.UploadContentActivity` (the screen Android's share sheet opens as "Upload to Photos"). It is declared in Photos' manifest for `SEND` and `SEND_MULTIPLE`, so its name does not change with the obfuscated code, and it reads `EXTRA_STREAM` URIs. Photos then uploads with its account and its backup quality. Its screen does not tell the caller whether the person pressed Upload or Cancel, so the tools only say that the screen was opened.
+- **Upload from links** downloads (3 at a time, 3 attempts, no redirect leaves http or https) into `Pictures/Pixel imports` or `Movies/Pixel imports` through `MediaStore` as "pending" files that become visible only when complete. Names are made unique under a lock, because two simultaneous inserts of one name once lost a row; a published file is read back and its size checked.
+- **Upload a folder** lists a folder tree from Android's folder picker (`ACTION_OPEN_DOCUMENT_TREE`) and passes the document URIs on without copying. Dot-files, `Thumbs.db`, empty files and non-media files are skipped and counted.
+- A hand-off carries at most 500 files, because Photos asks for a confirmation per hand-off.
+- Android 17 blocks connections to the home network until "Nearby devices" is allowed; the links tool asks once when a link points at a private address.
+- The package is `pixeltools`, not `tools`: `.gitignore` ignores every folder named `tools` (the downloaded toolchain), which would silently leave the sources out of a commit.
+- Tests: the logic that needs no Android classes (`Media`, `LinkList`, `Chunks`, `UploadPlan`, `Format`, `Cancel`, `Sink`, `Downloader`, `Batch`) runs on a plain JVM against a local server in `src/android/test/ToolsSelfTest.java`, started by `tests/core/toolsJava.test.ts`. The screens were tried on a phone.
+
 ### uber-apk-signer
 
 - Binary: `uber-apk-signer.jar` from `patrickfav/uber-apk-signer`
