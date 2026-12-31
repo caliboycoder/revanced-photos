@@ -32,9 +32,17 @@ graph TD
 - Heap: `-Xmx4g -XX:+UseG1GC` to handle large (~200MB+) DEX files without OOM
 - Injects runtime hooks into Dalvik/ART bytecode without breaking DEX structure
 
+### Pinned toolchain
+
+`config.json` pins each tool to a release and a file (`toolchain.<tool>.tag` and `.sha256`): Morphe CLI 2.6.3, De-Vanced patches 1.6.6 and uber-apk-signer 1.3.0, the versions every tested APK was built with. `build.mjs` fetches that release by tag, checks the SHA-256 and only then moves the file into `tools/`; a file that does not match stops the build, and a cached copy is used only if it matches too.
+
+The pin exists because the weekly build used to take the newest release of each tool. On Dec 27 that brought in De-Vanced 2.0.0 (Morphe Patcher 2.0), whose GmsCore patch is wired to MicroG-RE 8's package `app.morphe.android.gms`. The release then no longer matched the MicroG-RE 7.x in the install notes, and `phenotype-provider-trust` stopped finding its strings. To move to newer tools, try them with `TOOLCHAIN_LATEST=true`, test the result on a phone, then update `tag` and `sha256`. Moving to MicroG-RE 8 also changes `gmsCore.packageName` and the strings the fixes search for.
+
+As a second line of defence, the post-patch step reads the manifest of the Morphe output (`src/core/gmsCorePackage.ts`) and fails when it is wired to a GmsCore package other than `gmsCore.packageName`. `build.ps1` passes the same value through `--expect-gms-package`.
+
 ### Patch Bundle (`patches.mpp`)
 
-Source: `RookieEnough/De-Vanced` or official Morphe patch repository.
+Source: `RookieEnough/De-Vanced` (pinned, see above) or official Morphe patch repository.
 
 Applied patches:
 
@@ -190,7 +198,7 @@ Not verified: result quality compared with Google's own app, other phones, other
 
 #### Limits
 
-- These fixes only help with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer. ReVanced GmsCore returns an empty configuration for every Photos namespace.
+- These fixes only help with a GmsCore that serves Phenotype configuration, which today means MicroG-RE 7.5.0 or newer from the 7.x series. ReVanced GmsCore returns an empty configuration for every Photos namespace.
 - The registry holds the groups that Google's flags deliver plus the ten above (31 on the test phone). The Persephone populators, which deliver the face-detector groups for on-phone face grouping, call Google's API with the app's package name and certificate and are not covered. People & pets for server-grouped accounts does not depend on any model.
 - Auto Frame appears to send the photo to Google's servers. Google may limit how often a free account can use it (the switch is named `udon_expansion_metered`); that was not tested.
 - Google lists minimum devices for these tools (3 GB RAM and Android 11 for most; 4 GB RAM for the improved Unblur and Face touch-up). This build forces the rollout switches only. Whether Photos still enforces a memory check on top of them was not examined.
@@ -259,7 +267,7 @@ The Settings code is found through things R8 cannot rename: the manifest-declare
 
 ### Supply Chain
 
-Toolchain assets are resolved from verified GitHub release repos over TLS. Downloaded to `./tools/` and validated before execution.
+Toolchain assets are fetched from their GitHub release repos over TLS at the release pinned in `config.json`, downloaded next to `./tools/` and moved into place only when their SHA-256 matches the pin.
 
 ### Keystore Management
 

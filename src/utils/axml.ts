@@ -540,6 +540,10 @@ export function readManifestInfo(buf: Buffer): ManifestInfo {
   };
 }
 
+/** Every string of a binary manifest's string pool (names, values and attribute names), in pool order. */
+export function listManifestStrings(buf: Buffer): string[] {
+  return parseManifest(buf).pool.strings.slice();
+}
 export interface ManifestActivity {
   /** Fully qualified class name. */
   name: string;

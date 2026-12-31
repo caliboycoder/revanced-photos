@@ -9,7 +9,10 @@ import { logger } from '../utils/logger.js';
  *   node dist/cli/postPatchFixes.js <input.apk> <output.apk> [--report <report.json>]
  *       [--morphe-cli-jar <morphe-cli.jar>] [--updater] [--updater-repository <owner/name>]
  *       [--updater-commit-time <unix-seconds>] [--updater-tag <tag>] [--require-updater]
+ *       [--expect-gms-package <package>]
  *
+ * --expect-gms-package fails the run when the Morphe output is wired to another GmsCore package
+ * (see src/core/gmsCorePackage.ts); build.ps1 passes gmsCore.packageName from config.json.
  * --updater adds the in-app "Check for updates" (see src/core/updater.ts). The repository and commit
  * time default to the GitHub origin and the HEAD commit of the working directory.
  */
@@ -36,6 +39,13 @@ async function main(argv: string[]): Promise<number> {
         return 2;
       }
       options.morpheCliJar = jar;
+    } else if (arg === '--expect-gms-package') {
+      const value = argv[++i];
+      if (!value) {
+        logger.error('--expect-gms-package needs a package name');
+        return 2;
+      }
+      options.expectGmsCorePackage = value;
     } else if (arg === '--updater') {
       withUpdater = true;
     } else if (arg === '--require-updater') {
@@ -64,7 +74,8 @@ async function main(argv: string[]): Promise<number> {
     logger.error(
       'Usage: postPatchFixes <input.apk> <output.apk> [--report <report.json>] ' +
         '[--morphe-cli-jar <morphe-cli.jar>] [--updater] [--updater-repository <owner/name>] ' +
-        '[--updater-commit-time <unix-seconds>] [--updater-tag <tag>] [--require-updater]',
+        '[--updater-commit-time <unix-seconds>] [--updater-tag <tag>] [--require-updater] ' +
+        '[--expect-gms-package <package>]',
     );
     return 2;
   }
