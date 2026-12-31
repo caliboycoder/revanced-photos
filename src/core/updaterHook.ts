@@ -14,9 +14,9 @@ import {
 } from './dexRewrite.js';
 
 /**
- * Puts the "Check for updates" row into the Settings screen of Photos. The edit is done by
- * src/java/SettingsUpdateEntry.java with dexlib2; see that file for what it changes and how it finds
- * the code.
+ * Puts the "Check for updates" and "Pixel settings" rows into the Settings screen of Photos. The edit is
+ * done by src/java/SettingsUpdateEntry.java with dexlib2; see that file for what it changes and how it
+ * finds the code.
  */
 
 /** Source file of the dexlib2 tool, run with the Java source launcher. */
@@ -25,7 +25,7 @@ export const HOOK_TOOL = fileURLToPath(
 );
 
 export interface SettingsHookArgs {
-  /** Type descriptor of the activity the row opens, for example `Ldev/foo/Updater;`. */
+  /** Type descriptor of the activity the first row opens, for example `Ldev/foo/Updater;`. */
   activityType: string;
   /** Type descriptor of the developer-only activity whose row is reused. */
   oldActivityType: string;
@@ -33,6 +33,10 @@ export interface SettingsHookArgs {
   titleRes: number;
   iconRes: number;
   newIconRes: number;
+  /** The row below it: the activity it opens, and the ids of its title string and its icon. */
+  secondActivityType: string;
+  secondTitleRes: number;
+  secondIconRes: number;
 }
 
 export interface SettingsHookChange {
@@ -40,8 +44,12 @@ export interface SettingsHookChange {
   row?: string;
   /** Method that starts the activity of the row. */
   handler?: string;
-  /** Method that lists the row. */
+  /** Method that lists the row, where the null check in front of it was removed. */
   guard?: string;
+  /** Method that adds both rows to the list. */
+  listing?: string;
+  /** Method that sends the destination of the second row to its activity. */
+  dispatch?: string;
   dex: string;
 }
 
@@ -105,6 +113,12 @@ export async function hookSettingsEntry(
         String(args.iconRes),
         '--new-icon-res',
         String(args.newIconRes),
+        '--second-activity',
+        args.secondActivityType,
+        '--second-title-res',
+        String(args.secondTitleRes),
+        '--second-icon-res',
+        String(args.secondIconRes),
         ...inputs,
       ],
       options.timeoutMs ?? 10 * 60 * 1000,

@@ -5,19 +5,25 @@ import { buildUpdaterDex, UpdaterBuildError, UpdaterBuildOptions } from './updat
 import { hookSettingsEntry } from './updaterHook.js';
 
 /**
- * Adds "Check for updates" to the patched Photos. The user finds it as a row at the end of the
- * Settings screen. It opens a screen that reads the latest release of this project on GitHub,
- * offers the update when that release is newer, downloads it, and hands it to Android's installer.
+ * Adds "Check for updates" and "Pixel settings" to the patched Photos. The user finds them as two rows
+ * at the end of the Settings screen. "Check for updates" opens a screen that reads the latest release of
+ * this project on GitHub, offers the update when that release is newer, downloads it, and hands it to
+ * Android's installer. "Pixel settings" opens the Pixel tools (src/android/dev/revancedphotos/pixeltools):
+ * screens that bring photos and videos to Google Photos.
  *
  * It takes five edits that only make sense together, so they are made together or not at all:
  *
- * 1. The updater's classes (src/android) are compiled to a new classesN.dex.
- * 2. The manifest declares the updater's activity and the permission to install packages.
+ * 1. The classes of the updater and the Pixel settings (src/android) are compiled to a new classesN.dex.
+ * 2. The manifest declares their activities and the permission to install packages.
  * 3. assets/photos-updater.json tells the updater which repository to ask and which commit this APK
  *    was built from. A newer commit with the same Photos version is what an update is.
  * 4. Settings: the row that Photos builds for its own developers and never shows is switched on, given
- *    another icon and pointed at the updater's activity (src/java/SettingsUpdateEntry.java).
- * 5. resources.arsc: the title of that row, which has the text "Internal", says "Check for updates".
+ *    another icon and pointed at the updater's activity. A second row is built the same way, listed
+ *    right below it, and pointed at the Pixel settings. It takes a destination that no row uses
+ *    (src/java/SettingsUpdateEntry.java).
+ * 5. resources.arsc: the title of the first row, which has the text "Internal", says "Check for updates".
+ *    The title of the second row is a string that only the label of a developer-only activity uses; it
+ *    says "Pixel settings".
  */
 
 /** The updater's activity, as the manifest and as a DEX type. */
@@ -25,19 +31,40 @@ export const UPDATE_ACTIVITY = 'dev.revancedphotos.updater.UpdateActivity';
 export const UPDATE_ACTIVITY_TYPE = 'Ldev/revancedphotos/updater/UpdateActivity;';
 /** The developer-only activity whose Settings row is reused. Declared in the manifest, so never obfuscated. */
 export const INTERNAL_ACTIVITY_TYPE = 'Lcom/google/android/apps/photos/settings/InternalActivity;';
+/** The Pixel settings screen, the one the second Settings row opens, as a DEX type. */
+export const PIXEL_SETTINGS_ACTIVITY_TYPE = 'Ldev/revancedphotos/pixeltools/PixelSettingsActivity;';
+/** The Pixel settings and the tools it opens, in the order the manifest lists them. */
+export const PIXEL_SETTINGS_ACTIVITIES = [
+  'dev.revancedphotos.pixeltools.PixelSettingsActivity',
+  'dev.revancedphotos.pixeltools.LinksActivity',
+  'dev.revancedphotos.pixeltools.FolderActivity',
+] as const;
 export const UPDATER_ASSET = 'assets/photos-updater.json';
 export const ROW_TITLE = 'Check for updates';
+export const PIXEL_SETTINGS_ROW_TITLE = 'Pixel settings';
 export const INSTALL_PERMISSION = 'android.permission.REQUEST_INSTALL_PACKAGES';
 
 /** Resources of the reused row, by name; their ids change with every Photos build. */
 const TITLE_RESOURCE = 'photos_settings_internal';
 const OLD_ICON_RESOURCE = 'gs_pets_vd_theme_24';
 const NEW_ICON_RESOURCE = 'gs_download_vd_theme_24';
+/**
+ * Resources of the second row. The title is `developer_title` ("Developer"): in Photos 8.3.0 and 8.4.0 no
+ * code, layout or resource refers to it, only the manifest, as the label of an activity that is not
+ * exported and that nothing starts. SettingsUpdateEntry also refuses a build where code loads it.
+ */
+const SECOND_TITLE_RESOURCE = 'developer_title';
+const SECOND_ICON_RESOURCE = 'gs_settings_vd_theme_24';
 
 /** @android:style/Theme.Translucent.NoTitleBar, so the updater's dialogs float over Settings. */
 const THEME_TRANSLUCENT_NO_TITLE_BAR = 0x01030010;
 /** The activity handles configuration changes itself, so its dialog survives rotation and theme changes. */
 const CONFIG_CHANGES = 0x40007ff4;
+/**
+ * @android:style/Theme.DeviceDefault: the Pixel settings screens are ordinary full screens with an action
+ * bar. Each one picks the light or dark variant in code (ToolActivity), so this only has to exist.
+ */
+const THEME_DEVICE_DEFAULT = 0x01030128;
 
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
@@ -136,14 +163,25 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
       { type: 'string', name: TITLE_RESOURCE },
       { type: 'drawable', name: OLD_ICON_RESOURCE },
       { type: 'drawable', name: NEW_ICON_RESOURCE },
+      { type: 'string', name: SECOND_TITLE_RESOURCE },
+      { type: 'drawable', name: SECOND_ICON_RESOURCE },
     ]);
     const titleRes = ids.get(`string/${TITLE_RESOURCE}`);
     const iconRes = ids.get(`drawable/${OLD_ICON_RESOURCE}`);
     const newIconRes = ids.get(`drawable/${NEW_ICON_RESOURCE}`);
-    if (titleRes === undefined || iconRes === undefined || newIconRes === undefined) {
+    const secondTitleRes = ids.get(`string/${SECOND_TITLE_RESOURCE}`);
+    const secondIconRes = ids.get(`drawable/${SECOND_ICON_RESOURCE}`);
+    if (
+      titleRes === undefined ||
+      iconRes === undefined ||
+      newIconRes === undefined ||
+      secondTitleRes === undefined ||
+      secondIconRes === undefined
+    ) {
       return skip(
-        `the resources of the Settings row (${TITLE_RESOURCE}, ${OLD_ICON_RESOURCE}, ` +
-          `${NEW_ICON_RESOURCE}) are not in this Photos version`,
+        `the resources of the Settings rows (${TITLE_RESOURCE}, ${OLD_ICON_RESOURCE}, ` +
+          `${NEW_ICON_RESOURCE}, ${SECOND_TITLE_RESOURCE}, ${SECOND_ICON_RESOURCE}) ` +
+          `are not in this Photos version`,
       );
     }
 
@@ -156,6 +194,9 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
         titleRes,
         iconRes,
         newIconRes,
+        secondActivityType: PIXEL_SETTINGS_ACTIVITY_TYPE,
+        secondTitleRes,
+        secondIconRes,
       },
       options,
     );
@@ -176,11 +217,21 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
       theme: THEME_TRANSLUCENT_NO_TITLE_BAR,
       configChanges: CONFIG_CHANGES,
     };
+    const pixelSettings: ManifestActivity[] = PIXEL_SETTINGS_ACTIVITIES.map((name) => ({
+      name,
+      exported: false,
+      theme: THEME_DEVICE_DEFAULT,
+      configChanges: CONFIG_CHANGES,
+    }));
     const manifest = addManifestEntries(input.manifest, {
       permissions: [INSTALL_PERMISSION],
-      activities: [activity],
+      activities: [activity, ...pixelSettings],
     });
-    const arsc = replaceStringResource(input.arsc, TITLE_RESOURCE, ROW_TITLE).arsc;
+    const arsc = replaceStringResource(
+      replaceStringResource(input.arsc, TITLE_RESOURCE, ROW_TITLE).arsc,
+      SECOND_TITLE_RESOURCE,
+      PIXEL_SETTINGS_ROW_TITLE,
+    ).arsc;
 
     const dexName = nextDexName(input.dexFiles.keys());
     const edits: UpdaterEdits = {
@@ -197,12 +248,24 @@ export async function prepareUpdater(input: UpdaterInput): Promise<UpdaterOutcom
     };
     const methods = new Set<string>();
     for (const change of hook.changes) {
-      for (const where of [change.row, change.handler, change.guard]) if (where) methods.add(where);
+      for (const where of [
+        change.row,
+        change.handler,
+        change.guard,
+        change.listing,
+        change.dispatch,
+      ]) {
+        if (where) methods.add(where);
+      }
     }
     return {
       ...outcome,
       edits,
-      methods: [...methods, `${UPDATE_ACTIVITY} (new)`],
+      methods: [
+        ...methods,
+        `${UPDATE_ACTIVITY} (new)`,
+        ...PIXEL_SETTINGS_ACTIVITIES.map((name) => `${name} (new)`),
+      ],
       dexEntries: [...new Set([...hook.entries.keys(), dexName])],
     };
   } catch (error) {

@@ -118,8 +118,8 @@ export interface PostPatchOptions extends DexRewriteOptions, UpdaterBuildOptions
 
 export const UPDATER_FIX_ID = 'in-app-updater';
 const UPDATER_FIX_TITLE =
-  'In-app updates: a "Check for updates" row at the end of Settings that installs new releases ' +
-  'of this project from GitHub';
+  'In-app updates and Pixel settings: a "Check for updates" row in Settings that installs new ' +
+  'releases of this project from GitHub, and a "Pixel settings" row below it';
 
 export interface PostPatchReport {
   fixes: PostPatchFixReport[];

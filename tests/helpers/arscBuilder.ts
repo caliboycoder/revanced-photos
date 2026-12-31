@@ -232,20 +232,29 @@ export function sample(options: { utf8?: boolean; styles?: number } = {}): Buffe
 }
 
 /**
- * A table that has the three resources the in-app updater looks up, at the ids Photos 8.3.0 gives them (and
- * the settings-hook.dex fixture uses): string photos_settings_internal 0x7f1421c8, drawables
- * gs_pets_vd_theme_24 0x7f080398 and gs_download_vd_theme_24 0x7f0802da.
+ * A table that has the resources the in-app updater looks up, at the ids Photos 8.3.0 gives them (and the
+ * settings-hook.dex fixture uses): string photos_settings_internal 0x7f1421c8, drawables
+ * gs_pets_vd_theme_24 0x7f080398 and gs_download_vd_theme_24 0x7f0802da, and for the second Settings row
+ * string developer_title 0x7f140108 and drawable gs_settings_vd_theme_24 0x7f0803d9.
  */
 export function photosLikeTable(): Buffer {
-  const global = stringPool(['res/gs_pets.xml', 'res/gs_download.xml', 'Internal']);
+  const global = stringPool([
+    'res/gs_pets.xml',
+    'res/gs_download.xml',
+    'Internal',
+    'res/gs_settings.xml',
+    'Developer',
+  ]);
   const typeNames = Array.from({ length: 20 }, (_, i) => `type${i + 1}`);
   typeNames[7] = 'drawable';
   typeNames[19] = 'string';
-  const drawables: Array<EntrySpec | null> = Array.from({ length: 0x399 }, () => null);
+  const drawables: Array<EntrySpec | null> = Array.from({ length: 0x3da }, () => null);
   drawables[0x398] = { key: 0, data: 0 };
   drawables[0x2da] = { key: 1, data: 1 };
+  drawables[0x3d9] = { key: 3, data: 3 };
   const strings: Array<EntrySpec | null> = Array.from({ length: 0x21c9 }, () => null);
   strings[0x21c8] = { key: 2, data: 2 };
+  strings[0x108] = { key: 4, data: 4 };
   const chunks = [
     typeSpec(8, drawables.length),
     typeChunk(8, drawables),
@@ -256,7 +265,13 @@ export function photosLikeTable(): Buffer {
     packageChunk(
       0x7f,
       typeNames,
-      ['gs_pets_vd_theme_24', 'gs_download_vd_theme_24', 'photos_settings_internal'],
+      [
+        'gs_pets_vd_theme_24',
+        'gs_download_vd_theme_24',
+        'photos_settings_internal',
+        'gs_settings_vd_theme_24',
+        'developer_title',
+      ],
       chunks,
     ),
   ]);
