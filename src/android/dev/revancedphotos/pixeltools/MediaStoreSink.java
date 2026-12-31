@@ -39,7 +39,7 @@ final class MediaStoreSink implements Sink {
     }
 
     @Override
-    public Target open(String name, String mime) throws IOException {
+    public Target open(String name, String mime, long takenMillis) throws IOException {
         final boolean video = mime.startsWith("video/");
         final Uri collection = video
                 ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -83,6 +83,7 @@ final class MediaStoreSink implements Sink {
             public String commit() throws IOException {
                 try {
                     stream.close();
+                    if (takenMillis > 0) setModifiedTime(uri, takenMillis);
                     ContentValues done = new ContentValues();
                     done.put(MediaStore.MediaColumns.IS_PENDING, 0);
                     if (resolver.update(uri, done, null, null) < 1) throw new IOException("Android could not publish the file " + finalName);
@@ -123,6 +124,26 @@ final class MediaStoreSink implements Sink {
         }
     }
 
+    /**
+     * Gives a file that is still pending the date it was taken, as its modified time, which Android keeps as
+     * the file's date when the file has no capture date of its own (a PNG, a screenshot). It has to be done
+     * after the bytes are written and before the file is published: an app cannot change a published file's
+     * "date taken", and Android does not set the modified time from it. A date that cannot be set is not a
+     * failure; the file is saved with the date of the download.
+     */
+    private void setModifiedTime(Uri uri, long takenMillis) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null);
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                new java.io.File(cursor.getString(0)).setLastModified(takenMillis);
+            }
+        } catch (RuntimeException ignored) {
+            // Only the date is missing.
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
     /** The row of a published file must exist and hold what was written. */
     private void verifyPublished(Uri uri, String name, long expectedBytes) throws IOException {
         Cursor cursor = resolver.query(uri, new String[] {MediaStore.MediaColumns.SIZE}, null, null, null);

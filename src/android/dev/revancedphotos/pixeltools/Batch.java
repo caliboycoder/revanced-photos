@@ -22,11 +22,14 @@ final class Batch {
     }
 
     static final class Failure {
+        /** The job that failed, so that it can be run again. */
+        final Job job;
         final String label;
         final String message;
 
-        Failure(String label, String message) {
-            this.label = label;
+        Failure(Job job, String message) {
+            this.job = job;
+            this.label = job.label();
             this.message = message;
         }
     }
@@ -105,7 +108,7 @@ final class Batch {
                         // The user stopped the batch; not a failure of this item.
                     } catch (Throwable t) {
                         if (!cancel.isCancelled()) {
-                            failures.add(new Failure(job.label(), describe(t)));
+                            failures.add(new Failure(job, describe(t)));
                             failed.incrementAndGet();
                         }
                     } finally {

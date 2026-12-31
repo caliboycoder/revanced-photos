@@ -38,11 +38,24 @@ final class Downloader {
         final Map<String, String> headers;
         /** A name to use when neither the server nor the link has one. */
         final String nameHint;
+        /** The server percent-encodes the file name in Content-Disposition (Google Photos does). */
+        final boolean percentEncodedNames;
+        /** When the photo or video was taken, in milliseconds since 1970; 0 when that is not known. */
+        final long takenMillis;
+        /** How long to wait for the server's answer and between two reads; 0 for the default of 30 seconds. */
+        final int readTimeoutMs;
 
         Request(URL url, Map<String, String> headers, String nameHint) {
+            this(url, headers, nameHint, false, 0, 0);
+        }
+
+        Request(URL url, Map<String, String> headers, String nameHint, boolean percentEncodedNames, long takenMillis, int readTimeoutMs) {
             this.url = url;
             this.headers = headers == null ? Collections.<String, String>emptyMap() : new LinkedHashMap<String, String>(headers);
             this.nameHint = nameHint;
+            this.percentEncodedNames = percentEncodedNames;
+            this.takenMillis = takenMillis;
+            this.readTimeoutMs = readTimeoutMs;
         }
 
         Request(URL url) {
@@ -143,12 +156,13 @@ final class Downloader {
         Sink.Target target = null;
         try {
             String contentType = connection.getContentType();
-            String name = chooseName(connection.getHeaderField("Content-Disposition"), opened.finalUrl, request.nameHint, contentType);
+            String name = chooseName(connection.getHeaderField("Content-Disposition"), opened.finalUrl, request.nameHint, contentType,
+                    request.percentEncodedNames);
             if (!Media.isMedia(contentType, name)) throw new NotMediaException(describeNotMedia(contentType));
             String type = Media.baseType(contentType);
             String mime = type.startsWith("image/") || type.startsWith("video/") ? type : Media.mimeFor(name);
             long declared = connection.getContentLengthLong();
-            target = sink.open(name, mime);
+            target = sink.open(name, mime, request.takenMillis);
             try (InputStream in = connection.getInputStream()) {
                 OutputStream out = target.stream();
                 byte[] buffer = new byte[64 * 1024];
@@ -204,7 +218,8 @@ final class Downloader {
             cancel.check();
             String protocol = url.getProtocol();
             if (!"http".equals(protocol) && !"https".equals(protocol)) throw new IOException("Only http and https links are supported");
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            // Tests send the connection to a local server; the checks and the name of the file use the real address.
+            HttpURLConnection connection = (HttpURLConnection) Transport.target(url).openConnection();
             Closeable closer = disconnecter(connection);
             cancel.attach(closer);
             boolean keep = false;
@@ -212,7 +227,7 @@ final class Downloader {
                 connection.setInstanceFollowRedirects(false);
                 connection.setUseCaches(false);
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                connection.setReadTimeout(READ_TIMEOUT_MS);
+                connection.setReadTimeout(request.readTimeoutMs > 0 ? request.readTimeoutMs : READ_TIMEOUT_MS);
                 connection.setRequestProperty("User-Agent", USER_AGENT);
                 connection.setRequestProperty("Accept", "*/*");
                 connection.setRequestProperty("Accept-Encoding", "identity");
@@ -280,6 +295,39 @@ final class Downloader {
         return null;
     }
 
+    /** `value` with its %XX escapes decoded as UTF-8; null when a "%" is not an escape or the bytes are not UTF-8. */
+    static String percentDecodeUtf8(String value) {
+        if (value.indexOf('%') < 0) return value;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != '%') {
+                byte[] plain = String.valueOf(c).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                // A surrogate pair is two chars; encode them together.
+                if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
+                    plain = value.substring(i, i + 2).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    i++;
+                }
+                bytes.write(plain, 0, plain.length);
+                continue;
+            }
+            if (i + 2 >= value.length()) return null;
+            int hi = Character.digit(value.charAt(i + 1), 16);
+            int lo = Character.digit(value.charAt(i + 2), 16);
+            if (hi < 0 || lo < 0) return null;
+            bytes.write(hi * 16 + lo);
+            i += 2;
+        }
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
+    }
+
     private static String percentDecode(String value, String charset) {
         try {
             return URLDecoder.decode(value.replace("+", "%2B"), charset);
@@ -303,7 +351,19 @@ final class Downloader {
      * taken from the content type when the name has none.
      */
     static String chooseName(String disposition, URL url, String hint, String contentType) {
+        return chooseName(disposition, url, hint, contentType, false);
+    }
+
+    /**
+     * As above. With `percentEncoded`, a name from the server that is percent-encoded UTF-8 is decoded (Google
+     * Photos sends "%E7%84%A1%E9%A1%8C.jpg"); a name with a "%" that is not an escape is kept as it was sent.
+     */
+    static String chooseName(String disposition, URL url, String hint, String contentType, boolean percentEncoded) {
         String raw = nameFromDisposition(disposition);
+        if (percentEncoded && raw != null) {
+            String decoded = percentDecodeUtf8(raw);
+            if (decoded != null && !decoded.isEmpty()) raw = decoded;
+        }
         if (raw == null || raw.trim().isEmpty()) raw = nameFromUrl(url);
         if (raw == null || raw.trim().isEmpty()) raw = hint;
         if (raw == null || raw.trim().isEmpty()) raw = "download";

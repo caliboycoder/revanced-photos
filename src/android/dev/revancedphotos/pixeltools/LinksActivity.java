@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -32,8 +33,10 @@ import java.util.List;
 /**
  * "Upload from links". The person pastes links to photos and videos. Each one is downloaded to the phone's
  * Pictures/Pixel imports (Movies/Pixel imports for video) and then given to Photos' own upload screen. A
- * link to a web page is refused with a reason, a failed download is retried and can be retried again, and
- * the downloads can be cancelled at any time.
+ * link to a shared album (Google Photos, iCloud) stands for every photo and video in it: the album is read
+ * first, then its items are downloaded like any other link. A link to a web page is refused with a
+ * reason, a failed download is retried and can be retried again, and the downloads can be cancelled at
+ * any time.
  */
 public final class LinksActivity extends ToolActivity {
     private static final int REQ_UPLOAD = 2;
@@ -56,9 +59,18 @@ public final class LinksActivity extends ToolActivity {
 
     private Batch batch;
     private UploadPlan plan = new UploadPlan(new ArrayList<UploadPlan.Item>(), UploadHandoff.BATCH_SIZE);
-    private List<String> failedLinks = new ArrayList<String>();
+    private List<Batch.Job> failedJobs = new ArrayList<Batch.Job>();
     private List<String> refusedNotes = new ArrayList<String>();
-    private List<String> pendingLinks;
+    private List<String> pendingFiles;
+    private List<Albums.Source> pendingAlbums;
+    /** Set while shared albums are being read, before any download starts. */
+    private Cancel readCancel;
+    private volatile boolean reading;
+    private volatile int readingIndex;
+    private volatile int readingTotal;
+    private volatile int readingFound;
+    /** What to tell the person about the albums that were read, in the summary of the downloads. */
+    private List<String> albumNotes = new ArrayList<String>();
     private boolean askedForLocalNetwork;
     private long speedBytes;
     private long speedTime;
@@ -85,6 +97,7 @@ public final class LinksActivity extends ToolActivity {
     protected void onDestroy() {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (batch != null) batch.cancel();
+        if (readCancel != null) readCancel.cancel();
         super.onDestroy();
     }
 
@@ -95,6 +108,9 @@ public final class LinksActivity extends ToolActivity {
         editGroup.addView(body("Paste links to photos and videos, one per line. Each file is saved to Pictures/Pixel imports "
                 + "(Movies/Pixel imports for videos) and then given to Photos' own upload screen. Keep this screen open while "
                 + "files download."));
+        editGroup.addView(note("A link to a shared album works too, when anyone with the link can open it: Google Photos "
+                + "(photos.app.goo.gl) and iCloud (icloud.com/sharedalbum, share.icloud.com/photos). Every photo and video in "
+                + "the album is saved."));
         input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_VARIATION_URI);
         input.setMinLines(6);
@@ -158,6 +174,7 @@ public final class LinksActivity extends ToolActivity {
             @Override
             public void onClick(View v) {
                 if (batch != null) batch.cancel();
+                if (readCancel != null) readCancel.cancel();
             }
         }));
     }
@@ -183,10 +200,10 @@ public final class LinksActivity extends ToolActivity {
             }
         });
         doneGroup.addView(reopenButton);
-        retryButton = button("Retry the failed links", new View.OnClickListener() {
+        retryButton = button("Retry the failed downloads", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                begin(new ArrayList<String>(failedLinks));
+                runJobs(new ArrayList<Batch.Job>(failedJobs));
             }
         });
         doneGroup.addView(retryButton);
@@ -231,6 +248,9 @@ public final class LinksActivity extends ToolActivity {
     private void updateCounter() {
         LinkList.Result result = LinkList.parse(input.getText().toString());
         String text = Format.plural(result.links.size(), "link", "links");
+        int albums = 0;
+        for (String link : result.links) if (Albums.sourceFor(link) != null) albums++;
+        if (albums > 0) text += " (" + Format.plural(albums, "shared album", "shared albums") + ")";
         if (!result.refused.isEmpty()) text += ", " + Format.count(result.refused.size()) + " not usable";
         if (result.duplicates > 0) text += ", " + Format.count(result.duplicates) + " repeated";
         int waiting = plan.total() - plan.itemsTaken();
@@ -250,22 +270,37 @@ public final class LinksActivity extends ToolActivity {
                     : "None of the pasted text is a usable link:\n\n" + joinLimited(result.refused, MAX_LISTED));
             return;
         }
-        begin(result.links);
+        List<String> files = new ArrayList<String>();
+        List<Albums.Source> albums = new ArrayList<Albums.Source>();
+        for (String link : result.links) {
+            Albums.Source album = Albums.sourceFor(link);
+            if (album == null) files.add(link);
+            else albums.add(album);
+        }
+        begin(files, albums);
     }
 
     // ---- downloading ------------------------------------------------------------------------------------
 
-    private void begin(List<String> links) {
-        if (needsLocalNetwork(links) && !askedForLocalNetwork) {
+    /** Starts on links to single files and on shared albums, which are read first. */
+    private void begin(List<String> files, List<Albums.Source> albums) {
+        if (needsLocalNetwork(files) && !askedForLocalNetwork) {
             // Android 17 asks first; the answer arrives in onRequestPermissionsResult.
             askedForLocalNetwork = true;
-            pendingLinks = links;
+            pendingFiles = files;
+            pendingAlbums = albums;
             LocalNetwork.request(this);
             return;
         }
-        List<Batch.Job> jobs = new ArrayList<Batch.Job>(links.size());
+        List<Batch.Job> jobs = new ArrayList<Batch.Job>(files.size());
         Sink sink = new MediaStoreSink(this);
-        for (String link : links) jobs.add(new LinkJob(link, sink));
+        for (String link : files) jobs.add(new LinkJob(link, sink));
+        albumNotes = new ArrayList<String>();
+        if (albums.isEmpty()) runJobs(jobs);
+        else readAlbums(albums, jobs, sink);
+    }
+    /** Downloads the jobs on a few threads and shows how far they are. */
+    private void runJobs(List<Batch.Job> jobs) {
         batch = new Batch(jobs);
         speed = 0;
         speedBytes = 0;
@@ -275,6 +310,119 @@ public final class LinksActivity extends ToolActivity {
         renderRun(batch.snapshot());
         batch.start(THREADS);
         main.postDelayed(poller, 400);
+    }
+
+    // ---- reading shared albums --------------------------------------------------------------------------
+
+    /**
+     * Lists every shared album on a worker thread (a few requests each, many for a big album), then
+     * downloads the items together with the single files. Cancelling stops the listing, and nothing is
+     * downloaded.
+     */
+    private void readAlbums(final List<Albums.Source> albums, final List<Batch.Job> jobs, final Sink sink) {
+        final Cancel cancel = new Cancel();
+        readCancel = cancel;
+        reading = true;
+        readingIndex = 0;
+        readingTotal = albums.size();
+        readingFound = 0;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        bar.setIndeterminate(true);
+        showGroup(runGroup);
+        renderReading();
+        main.postDelayed(readPoller, 400);
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Batch.Job> all = new ArrayList<Batch.Job>(jobs);
+                final List<String> problems = new ArrayList<String>();
+                final List<String> notes = new ArrayList<String>();
+                try {
+                    for (int i = 0; i < albums.size() && !cancel.isCancelled(); i++) {
+                        readingIndex = i;
+                        readingFound = 0;
+                        Albums.Source source = albums.get(i);
+                        try {
+                            Albums.Album album = source.expand(new Albums.Found() {
+                                @Override
+                                public void onFound(int count) {
+                                    readingFound = count;
+                                }
+                            }, cancel);
+                            String name = album.title.isEmpty() ? Format.shorten(source.url.toString(), 40) : album.title;
+                            if (album.items.isEmpty()) problems.add(name + " \u2013 the album has no photos or videos");
+                            for (int n = 0; n < album.items.size(); n++) all.add(new AlbumJob(source, album.items.get(n), name, n + 1, sink));
+                            if (album.reduced) {
+                                notes.add("iCloud keeps smaller copies in a shared album, so \u201c" + name
+                                        + "\u201d was saved at up to about 2,048 pixels (videos at 720p), not as the originals.");
+                            }
+                            if (album.truncated) {
+                                notes.add("\u201c" + name + "\u201d has more than " + Format.count(Albums.MAX_ITEMS) + " items; only the first "
+                                        + Format.count(Albums.MAX_ITEMS) + " were read.");
+                            }
+                        } catch (Cancel.CancelledException e) {
+                            break;
+                        } catch (IOException | RuntimeException e) {
+                            if (cancel.isCancelled()) break;
+                            problems.add(Format.shorten(source.url.toString(), 56) + " \u2013 " + Batch.describe(e));
+                        }
+                    }
+                } catch (Throwable t) {
+                    // Whatever went wrong, the screen must not stay on "Reading".
+                    if (!cancel.isCancelled()) problems.add("Reading the albums failed \u2013 " + Batch.describe(t));
+                } finally {
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            afterReading(cancel, all, problems, notes);
+                        }
+                    });
+                }
+            }
+        }, "pixel-albums");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private final Runnable readPoller = new Runnable() {
+        @Override
+        public void run() {
+            if (!reading || !alive()) return;
+            renderReading();
+            main.postDelayed(this, 400);
+        }
+    };
+
+    private void renderReading() {
+        String text = readingTotal == 1 ? "Reading the album\u2026" : "Reading album " + (readingIndex + 1) + " of " + readingTotal + "\u2026";
+        if (readingFound > 0) text += "\n" + Format.plural(readingFound, "photo or video", "photos and videos") + " found";
+        runStatus.setText(text);
+    }
+
+    /** The albums have been read (or reading was stopped): start downloading, or say why not. */
+    private void afterReading(Cancel cancel, List<Batch.Job> jobs, List<String> problems, List<String> notes) {
+        reading = false;
+        if (readCancel == cancel) readCancel = null;
+        if (!alive()) return;
+        if (cancel.isCancelled()) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            showGroup(editGroup);
+            refusedNotes = new ArrayList<String>();
+            showMessage("Stopped", "Reading the albums was stopped. Nothing was downloaded.");
+            return;
+        }
+        List<String> notReady = new ArrayList<String>(refusedNotes);
+        notReady.addAll(problems);
+        refusedNotes = notReady;
+        albumNotes = notes;
+        if (jobs.isEmpty()) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            showGroup(editGroup);
+            refusedNotes = new ArrayList<String>();
+            showMessage("Nothing to download", "Nothing could be read from the pasted links:\n\n" + joinLimited(notReady, MAX_LISTED));
+            return;
+        }
+        runJobs(jobs);
     }
 
     private boolean needsLocalNetwork(List<String> links) {
@@ -291,11 +439,13 @@ public final class LinksActivity extends ToolActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == LocalNetwork.REQUEST_CODE && pendingLinks != null) {
-            List<String> links = pendingLinks;
-            pendingLinks = null;
+        if (requestCode == LocalNetwork.REQUEST_CODE && pendingFiles != null) {
+            List<String> files = pendingFiles;
+            List<Albums.Source> albums = pendingAlbums;
+            pendingFiles = null;
+            pendingAlbums = null;
             // Start either way; a link on the home network then fails with a hint about the permission.
-            begin(links);
+            begin(files, albums == null ? new ArrayList<Albums.Source>() : albums);
         }
     }
 
@@ -343,8 +493,8 @@ public final class LinksActivity extends ToolActivity {
         items.addAll(stillThere);
         for (String uri : s.results) items.add(new UploadPlan.Item(uri, isVideo(uri)));
         plan = new UploadPlan(items, UploadHandoff.BATCH_SIZE);
-        failedLinks = new ArrayList<String>();
-        for (Batch.Failure f : s.failures) failedLinks.add(f.label);
+        failedJobs = new ArrayList<Batch.Job>();
+        for (Batch.Failure f : s.failures) failedJobs.add(f.job);
 
         StringBuilder text = new StringBuilder();
         if (s.cancelled) {
@@ -356,6 +506,7 @@ public final class LinksActivity extends ToolActivity {
             text.append("Downloaded ").append(Format.count(s.done)).append(" of ").append(Format.count(s.total)).append(" (")
                     .append(Format.size(s.bytes)).append(").");
         }
+        for (String albumNote : albumNotes) text.append('\n').append(albumNote);
         doneStatus.setText(text.toString());
 
         List<String> lines = new ArrayList<String>();
@@ -364,7 +515,7 @@ public final class LinksActivity extends ToolActivity {
         doneProblems.setText(lines.isEmpty() ? "" : "Not downloaded:\n" + joinLimited(lines, MAX_LISTED));
         doneProblems.setVisibility(lines.isEmpty() ? View.GONE : View.VISIBLE);
         refusedNotes = new ArrayList<String>();
-        retryButton.setVisibility(failedLinks.isEmpty() ? View.GONE : View.VISIBLE);
+        retryButton.setVisibility(failedJobs.isEmpty() ? View.GONE : View.VISIBLE);
         renderUploadButton();
         showGroup(doneGroup);
         batch = null;
@@ -483,6 +634,31 @@ public final class LinksActivity extends ToolActivity {
     private void showMessage(String title, String message) {
         if (!alive()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();
+    }
+
+    /** One photo or video of a shared album. */
+    private static final class AlbumJob implements Batch.Job {
+        private final Albums.Source source;
+        private final Albums.Item item;
+        private final String label;
+        private final Sink sink;
+
+        AlbumJob(Albums.Source source, Albums.Item item, String album, int number, Sink sink) {
+            this.source = source;
+            this.item = item;
+            this.sink = sink;
+            this.label = (item.name.isEmpty() ? (item.video ? "Video " : "Photo ") + number : item.name) + " (" + Format.shorten(album, 30) + ")";
+        }
+
+        @Override
+        public String label() {
+            return label;
+        }
+
+        @Override
+        public String run(Cancel cancel, Downloader.Progress progress) throws Exception {
+            return source.fetch(item, sink, progress, cancel).result;
+        }
     }
 
     /** One link to download into the media collection. */

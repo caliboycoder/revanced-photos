@@ -223,6 +223,8 @@ public final class ToolsSelfTest {
         final File dir;
         final List<String> committed = Collections.synchronizedList(new ArrayList<String>());
         final AtomicInteger aborted = new AtomicInteger();
+        /** The capture dates the downloads asked the sink to record, in the order the files were opened. */
+        final List<Long> taken = Collections.synchronizedList(new ArrayList<Long>());
 
         DirSink(File dir) {
             this.dir = dir;
@@ -230,7 +232,8 @@ public final class ToolsSelfTest {
         }
 
         @Override
-        public Target open(final String name, String mime) throws IOException {
+        public Target open(final String name, String mime, long takenMillis) throws IOException {
+            taken.add(takenMillis);
             final File part = new File(dir, name + "." + System.nanoTime() + ".part");
             final FileOutputStream out = new FileOutputStream(part);
             return new Target() {
