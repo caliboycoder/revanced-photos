@@ -73,7 +73,7 @@ async function writeReleaseMeta(data: any): Promise<void> {
     ``,
     `### Install`,
     ``,
-    `Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer (uninstall ReVanced GmsCore first), then install the APK.`,
+    `Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2) 7.5.0 or newer from the 7.x series (uninstall ReVanced GmsCore first), then install the APK.`,
     `Root users can flash the \`.zip\` module instead; MicroG-RE is still required.`,
     ``,
     `This legacy ReVanced CLI pipeline does not apply the post-patch DEX fixes, so on-device ML`,

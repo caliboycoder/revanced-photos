@@ -31,6 +31,10 @@ const canRunTool =
   spawnSync('javac', ['-version']).status === 0 && fs.existsSync(DEFAULT_MORPHE_CLI_JAR);
 let tmpDir: string;
 
+/** A DEX with the code the namespace fix targets. */
+function fixtureDex(): Buffer {
+  return Buffer.from(fs.readFileSync(FIXTURE));
+}
 function dexWithoutLiteral(): Buffer {
   const dex = Buffer.from(fs.readFileSync(FIXTURE));
   const at = dex.indexOf(Buffer.from(STOCK_PHOTOS_PACKAGE));
@@ -145,6 +149,46 @@ describe('applyPostPatchFixes', () => {
     await expect(
       applyPostPatchFixes(input, path.join(tmpDir, 'y.apk'), NO_REWRITE),
     ).rejects.toThrow(/no classes\*\.dex/);
+  });
+
+  describe('expectGmsCorePackage', () => {
+    const manifest = fs.readFileSync(
+      path.join(__dirname, '..', 'fixtures', 'photos-AndroidManifest.xml'),
+    );
+
+    it('lets an APK wired to the expected package through and still applies the fixes', async () => {
+      const input = path.join(tmpDir, 'gms-ok.apk');
+      const output = path.join(tmpDir, 'gms-ok-out.apk');
+      await buildApk(input, { 'AndroidManifest.xml': manifest, 'classes.dex': fixtureDex() });
+      const report = await applyPostPatchFixes(input, output, {
+        ...NO_REWRITE,
+        expectGmsCorePackage: 'app.revanced.android.gms',
+      });
+      expect(report.rewrittenEntries).toEqual(['classes.dex']);
+    });
+
+    it('stops before changing anything when the APK is wired to another package', async () => {
+      const input = path.join(tmpDir, 'gms-bad.apk');
+      const output = path.join(tmpDir, 'gms-bad-out.apk');
+      await buildApk(input, { 'AndroidManifest.xml': manifest, 'classes.dex': fixtureDex() });
+      await expect(
+        applyPostPatchFixes(input, output, {
+          ...NO_REWRITE,
+          expectGmsCorePackage: 'app.morphe.android.gms',
+        }),
+      ).rejects.toThrow(/wired to GmsCore package "app\.revanced\.android\.gms"/);
+      expect(fs.existsSync(output)).toBe(false);
+    });
+
+    it('does not look at the manifest when no package is expected', async () => {
+      const input = path.join(tmpDir, 'gms-none.apk');
+      const output = path.join(tmpDir, 'gms-none-out.apk');
+      await buildApk(input, {
+        'AndroidManifest.xml': Buffer.from('<manifest/>'),
+        'classes.dex': fixtureDex(),
+      });
+      await expect(applyPostPatchFixes(input, output, NO_REWRITE)).resolves.toBeDefined();
+    });
   });
 
   it.skipIf(!canRunTool)(

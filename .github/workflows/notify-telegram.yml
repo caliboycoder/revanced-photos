@@ -5,9 +5,11 @@
 # fork with upstream cannot conflict with it.
 #
 # When it runs
-#   - Automatically after every build-and-release run that succeeds. It announces a release only if
-#     that run PUBLISHED it (the weekly schedule and pushes to main usually rebuild a version that
-#     already has a release, so they post nothing). No code from the build run is checked out.
+#   - Automatically after every build-and-release run that succeeds. It announces
+#       * a release that run PUBLISHED (a new Photos version), and
+#       * a release that a push to main (a merged change) REBUILT in place, as an "updated build".
+#     The weekly schedule rebuilds the same version without any change of ours, so it posts nothing.
+#     No code from the build run is checked out.
 #   - By hand: Actions -> notify-telegram -> Run workflow. Leave the tag blank for the newest
 #     release, or enter one such as v7.97.0.997578476 to announce it again.
 #
@@ -52,11 +54,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
           TAG_INPUT: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
           gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" > releases.json
+          UPDATED=false
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ -n "${TAG_INPUT:-}" ]; then
@@ -73,15 +77,22 @@ jobs:
             # re-uploading files to an existing release leaves published_at unchanged.) So a release
             # published after this build started was created by this build.
             TAG="$(jq -r --arg since "$RUN_STARTED_AT" 'map(select((.draft | not) and (.published_at != null) and (.published_at >= $since))) | sort_by(.published_at) | last | .tag_name // empty' releases.json)"
+            if [ -z "$TAG" ] && [ "$RUN_EVENT" = "push" ]; then
+              # A merge to main rebuilt a Photos version that already had a release. The build replaces
+              # that release's files in place, so published_at stays put; the files' update time moves.
+              TAG="$(jq -r --arg since "$RUN_STARTED_AT" 'map(select((.draft | not) and (.prerelease | not) and any(.assets[]?; .name == "release-meta.json" and .updated_at >= $since))) | sort_by(.published_at) | last | .tag_name // empty' releases.json)"
+              if [ -n "$TAG" ]; then UPDATED=true; fi
+            fi
             if [ -z "$TAG" ]; then
-              echo "This build did not publish a new release (started $RUN_STARTED_AT), so there is nothing to announce."
+              echo "This build did not publish or rebuild a release for a change of ours (event $RUN_EVENT, started $RUN_STARTED_AT), so there is nothing to announce."
               echo "tag=" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
 
-          echo "Announcing release $TAG"
+          echo "Announcing release $TAG (updated build: $UPDATED)"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "updated=$UPDATED" >> "$GITHUB_OUTPUT"
 
       - name: Send release announcement to Telegram
         if: steps.pick.outputs.tag != ''
@@ -90,6 +101,8 @@ jobs:
           TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
           RELEASE_TAG: ${{ steps.pick.outputs.tag }}
+          UPDATED: ${{ steps.pick.outputs.updated }}
+          HEAD_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: |
           set -euo pipefail
 
@@ -123,6 +136,8 @@ jobs:
           GMS_NAME=""
           GMS_URL=""
           GMS_MIN=""
+          GMS_SERIES=""
+          GMS_NOTE=""
           if jq -e '.assets[] | select(.name == "release-meta.json")' release.json > /dev/null; then
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern release-meta.json --output meta.json
             VERSION="$(jq -r '.version // empty' meta.json)"
@@ -130,11 +145,16 @@ jobs:
             GMS_NAME="$(jq -r '.gmsCore.name // empty' meta.json)"
             GMS_URL="$(jq -r '.gmsCore.releasesUrl // empty' meta.json)"
             GMS_MIN="$(jq -r '.gmsCore.minVersion // empty' meta.json)"
+            GMS_SERIES="$(jq -r '.gmsCore.series // empty' meta.json)"
+            GMS_NOTE="$(jq -r '.gmsCore.note // empty' meta.json)"
           fi
           VERSION="${VERSION:-${TAG#v}}"
           GMS_NAME="${GMS_NAME:-MicroG-RE}"
-          GMS_URL="${GMS_URL:-https://github.com/MorpheApp/MicroG-RE/releases}"
+          GMS_URL="${GMS_URL:-https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2}"
           GMS_MIN="${GMS_MIN:-7.5.0}"
+          GMS_SERIES="${GMS_SERIES:-7.x}"
+          GMS_NOTE="${GMS_NOTE:-MicroG-RE 8 and newer use another package name and do not work with this build.}"
+          GMS_VERSION_TEXT="${GMS_MIN} or newer from the ${GMS_SERIES} series"
 
           # Tapping this opens Obtainium's "add app" screen for this repo (the page falls back to a
           # "get Obtainium" prompt when the app is not installed).
@@ -142,11 +162,25 @@ jobs:
           OBTAINIUM_URL="https://apps.obtainium.imranr.dev/redirect?r=$(jq -rn --arg s "obtainium://add/${REPO_URL}" '$s | @uri')"
 
           {
-            printf '<b>Google Photos %s</b>\n' "$(printf '%s' "$VERSION" | esc)"
+            if [ "$UPDATED" = "true" ]; then
+              printf '<b>Google Photos %s</b> (updated build)\n' "$(printf '%s' "$VERSION" | esc)"
+            else
+              printf '<b>Google Photos %s</b>\n' "$(printf '%s' "$VERSION" | esc)"
+            fi
             printf 'Patched build with the Pixel XL spoof for unlimited original-quality backup.\n\n'
+            if [ "$UPDATED" = "true" ]; then
+              CHANGE="$(printf '%s' "${HEAD_MESSAGE:-}" | head -n 1)"
+              if [ -n "$CHANGE" ]; then
+                printf '<b>What changed</b>\n%s\n\n' "$(printf '%s' "$CHANGE" | esc)"
+              fi
+              printf 'This replaces the earlier build of the same Photos version. Copies that have Settings &gt; Check for updates can update from there; otherwise install the APK again.\n\n'
+            fi
             printf '<b>Install</b>\n'
-            printf '1. Install <a href="%s">%s</a> %s or newer and sign in. Uninstall ReVanced GmsCore first if you have it; it leaves on-device editing tools and other server-controlled features off.\n' \
-              "$(printf '%s' "$GMS_URL" | esc)" "$(printf '%s' "$GMS_NAME" | esc)" "$(printf '%s' "$GMS_MIN" | esc)"
+            printf '1. Install <a href="%s">%s</a> %s and sign in. Uninstall ReVanced GmsCore first if you have it; it leaves on-device editing tools and other server-controlled features off.\n' \
+              "$(printf '%s' "$GMS_URL" | esc)" "$(printf '%s' "$GMS_NAME" | esc)" "$(printf '%s' "$GMS_VERSION_TEXT" | esc)"
+            if [ -n "$GMS_NOTE" ]; then
+              printf '%s\n' "$(printf '%s' "$GMS_NOTE" | esc)"
+            fi
             printf '2. Install the APK: <code>%s</code>\n' "$(printf '%s' "$APK_NAME" | esc)"
             printf '3. Set Google Photos and %s battery mode to Unrestricted.\n\n' "$(printf '%s' "$GMS_NAME" | esc)"
             printf '<b>Download</b>\n'

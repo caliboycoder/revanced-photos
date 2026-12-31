@@ -12,7 +12,7 @@ Complete setup, build, and deployment instructions for the Morphe Google Photos 
 | Node.js + pnpm          | Node v20 LTS, pnpm 9 | Runs `build.mjs` and the post-patch DEX fixes                                    |
 | PowerShell _(optional)_ | 5.1 / Core 7+        | Runs `build.ps1` on Windows                                                      |
 | ADB                     | Platform Tools 34+   | Sideloads APKs to device                                                         |
-| MicroG-RE (on device)   | 7.5.0 or newer       | Google sign-in and server-side configuration for Photos                          |
+| MicroG-RE (on device)   | 7.5.0 or newer, 7.x  | Google sign-in and server-side configuration for Photos                          |
 
 > [!TIP]
 > Download OpenJDK 21 LTS from [Adoptium Temurin](https://adoptium.net/temurin/releases/?version=21). Verify with `java -version`.
@@ -72,7 +72,7 @@ node build.mjs --clean                    # clean build
 
 ### Install MicroG-RE
 
-Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) 7.5.0 or newer and sign in to your Google account in it. ReVanced GmsCore returns an empty Phenotype configuration to Google Photos, which leaves on-device ML features (Magic Eraser, editor effects) and server-enabled features off; see [README: Install MicroG-RE](README.md#install-microg-re-required).
+Install [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2) 7.5.0 or newer from the 7.x series and sign in to your Google account in it. MicroG-RE 8 and newer use the package name `app.morphe.android.gms`, which this build is not wired to, so they do not work with it (they can stay installed next to 7.x). ReVanced GmsCore returns an empty Phenotype configuration to Google Photos, which leaves on-device ML features (Magic Eraser, editor effects) and server-enabled features off; see [README: Install MicroG-RE](README.md#install-microg-re-required).
 
 If ReVanced GmsCore is installed, uninstall it first. Both use the package name `app.revanced.android.gms`, and Android refuses to replace one with the other because their signatures differ:
 

@@ -300,15 +300,31 @@ function Resolve-GitHubAsset {
         [string]$Repo,
         [string]$AssetPattern,
         [string]$DestinationPath,
-        [string]$ToolKey = ""
+        [string]$ToolKey = "",
+        [string]$Tag = "",
+        [string]$Sha256 = ""
     )
+
+    # A tool is pinned to a release (and, with Sha256, to that exact file) in config.json. Pinning keeps
+    # a new upstream release from changing what this project ships. TOOLCHAIN_LATEST=true tries the newest.
+    if ($env:TOOLCHAIN_LATEST -eq "true") { $Tag = ""; $Sha256 = "" }
+    # A cached file may stand in for a download only when it is the pinned file.
+    function Test-ToolCache {
+        if (-not (Test-Path $DestinationPath)) { return $false }
+        if (-not $Sha256) { return $true }
+        return ((Get-FileHash -Algorithm SHA256 -LiteralPath $DestinationPath).Hash.ToLowerInvariant() -eq $Sha256.ToLowerInvariant())
+    }
 
     if ($SkipDownload -and (Test-Path $DestinationPath)) {
         Log-Info "Skipping download for [$Repo] as asset exists: $(Split-Path $DestinationPath -Leaf)"
         return
     }
 
-    $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    if ($Tag) {
+        $apiUrl = "https://api.github.com/repos/$Repo/releases/tags/$([uri]::EscapeDataString($Tag))"
+    } else {
+        $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    }
     $headers = @{ "User-Agent" = "Morphe-GPhotos-Pipeline-Builder" }
     if ($env:GITHUB_TOKEN) {
         $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN"
@@ -322,7 +338,7 @@ function Resolve-GitHubAsset {
         }
     } catch {
         Log-Warn "GitHub API lookup failed for '$Repo': $($_.Exception.Message)"
-        if (Test-Path $DestinationPath) {
+        if (Test-ToolCache) {
             Log-Warn "Falling back to existing cached asset at: $DestinationPath"
             return
         }
@@ -338,8 +354,8 @@ function Resolve-GitHubAsset {
     }
 
     if (-not $matchedAsset) {
-        if (Test-Path $DestinationPath) {
-            Log-Warn "No matching asset found in latest release matching '$AssetPattern'. Using local cache."
+        if (Test-ToolCache) {
+            Log-Warn "No matching asset found in release '$($releaseJson.tag_name)' matching '$AssetPattern'. Using local cache."
             return
         }
         throw "Could not find asset matching regex '$AssetPattern' in release '$($releaseJson.tag_name)' of '$Repo'."
@@ -354,8 +370,18 @@ function Resolve-GitHubAsset {
     $webClient = New-Object System.Net.WebClient
     $webClient.Headers.Add("User-Agent", "Morphe-GPhotos-Pipeline-Builder")
     if ($env:GITHUB_TOKEN) { $webClient.Headers.Add("Authorization", "Bearer $env:GITHUB_TOKEN") }
-    $webClient.DownloadFile($downloadUrl, $DestinationPath)
+    # Download next to the final name and move it into place only once it is verified.
+    $PartPath = "$DestinationPath.download"
+    $webClient.DownloadFile($downloadUrl, $PartPath)
     $webClient.Dispose()
+    if ($Sha256) {
+        $actualSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $PartPath).Hash.ToLowerInvariant()
+        if ($actualSha256 -ne $Sha256.ToLowerInvariant()) {
+            Remove-Item -LiteralPath $PartPath -Force
+            throw "$assetName of $Repo $($releaseJson.tag_name) has SHA-256 $actualSha256, but config.json pins $Sha256. Refusing to use it. If the pin was moved on purpose, update toolchain.$ToolKey.sha256 in config.json."
+        }
+    }
+    Move-Item -LiteralPath $PartPath -Destination $DestinationPath -Force
 
     Log-Success "Successfully downloaded and cached: $assetName"
 }
@@ -364,9 +390,9 @@ $MorpheCliJar     = Join-Path $ToolsDir "morphe-cli.jar"
 $MorphePatchesMpp = Join-Path $ToolsDir "patches.mpp"
 $UberSignerJar    = Join-Path $ToolsDir "uber-apk-signer.jar"
 
-Resolve-GitHubAsset -Repo $Config.toolchain.morpheCli.repo     -AssetPattern $Config.toolchain.morpheCli.assetRegex     -DestinationPath $MorpheCliJar     -ToolKey "morpheCli"
-Resolve-GitHubAsset -Repo $Config.toolchain.morphePatches.repo -AssetPattern $Config.toolchain.morphePatches.assetRegex -DestinationPath $MorphePatchesMpp -ToolKey "morphePatches"
-Resolve-GitHubAsset -Repo $Config.toolchain.uberApkSigner.repo -AssetPattern $Config.toolchain.uberApkSigner.assetRegex -DestinationPath $UberSignerJar    -ToolKey "uberSigner"
+Resolve-GitHubAsset -Repo $Config.toolchain.morpheCli.repo     -AssetPattern $Config.toolchain.morpheCli.assetRegex     -DestinationPath $MorpheCliJar     -ToolKey "morpheCli"     -Tag $Config.toolchain.morpheCli.tag     -Sha256 $Config.toolchain.morpheCli.sha256
+Resolve-GitHubAsset -Repo $Config.toolchain.morphePatches.repo -AssetPattern $Config.toolchain.morphePatches.assetRegex -DestinationPath $MorphePatchesMpp -ToolKey "morphePatches" -Tag $Config.toolchain.morphePatches.tag -Sha256 $Config.toolchain.morphePatches.sha256
+Resolve-GitHubAsset -Repo $Config.toolchain.uberApkSigner.repo -AssetPattern $Config.toolchain.uberApkSigner.assetRegex -DestinationPath $UberSignerJar    -ToolKey "uberSigner"    -Tag $Config.toolchain.uberApkSigner.tag -Sha256 $Config.toolchain.uberApkSigner.sha256
 
 # --- Patch Execution via Morphe CLI ---
 Log-Header "Step 4: Executing Morphe Patching Pipeline (-Xmx4g Heap)"
@@ -441,10 +467,13 @@ if ($SkipPostPatchFixes -or $env:SKIP_POST_PATCH_FIXES -eq "true") {
         if ($UpdaterTag) { $UpdaterArgs += @("--updater-tag", $UpdaterTag) }
         if ($RequireUpdater -or $env:GITHUB_ACTIONS -eq "true") { $UpdaterArgs += "--require-updater" }
     }
+    # The run stops when the Morphe output is wired to a GmsCore package other than the one config.json declares.
+    $GmsArgs = @()
+    if ($Config.gmsCore -and $Config.gmsCore.packageName) { $GmsArgs = @("--expect-gms-package", [string]$Config.gmsCore.packageName) }
     $origEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport --morphe-cli-jar $MorpheCliJar @UpdaterArgs
+        & $NodeCmd.Source $PostPatchCli $TempPatchedApk $FixedApk --report $FixReport --morphe-cli-jar $MorpheCliJar @UpdaterArgs @GmsArgs
         $fixExitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $origEap
@@ -678,8 +707,8 @@ Log-Info "MD5 Digest     : $md5"
 Write-Host "`n----------------------------------------------------------------------" -ForegroundColor "Green"
 Write-Host "  NEXT STEPS (DEPLOYMENT TO DEVICE)" -ForegroundColor "White"
 Write-Host "----------------------------------------------------------------------" -ForegroundColor "Green"
-Write-Host "1. Install MicroG-RE 7.5.0 or newer and sign in (uninstall ReVanced GmsCore first):" -ForegroundColor "Cyan"
-Write-Host "   https://github.com/MorpheApp/MicroG-RE/releases" -ForegroundColor "DarkCyan"
+Write-Host "1. Install MicroG-RE 7.5.0 or newer from the 7.x series and sign in (uninstall ReVanced GmsCore first):" -ForegroundColor "Cyan"
+Write-Host "   https://github.com/MorpheApp/MicroG-RE/releases/tag/7.6.2" -ForegroundColor "DarkCyan"
 Write-Host "2. Sideload the signed APK to your Android device via ADB:" -ForegroundColor "Cyan"
 Write-Host "   adb install -r `"$HumanNamedApk`"" -ForegroundColor "Yellow"
 Write-Host "3. Whitelist Google Photos & MicroG-RE in Battery Optimization (Unrestricted)." -ForegroundColor "Cyan"
