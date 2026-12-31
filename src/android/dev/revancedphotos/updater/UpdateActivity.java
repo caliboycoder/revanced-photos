@@ -21,8 +21,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
-import dev.revancedphotos.pixeltools.ToolsActivity;
-
 import java.io.File;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -150,11 +148,11 @@ public final class UpdateActivity extends Activity {
         String have = describe(installed.versionName, installed.commitTime);
         if (!meta.hasBuildInfo()) {
             showMessage("Nothing to update to", "The latest release (" + meta.version + ") was published before in-app "
-                    + "updates existed, so it cannot be compared with this build.\n\nInstalled: " + have, null, null, true);
+                    + "updates existed, so it cannot be compared with this build.\n\nInstalled: " + have, null, null);
             return;
         }
         if (!UpdateLogic.isNewer(meta.versionCode, meta.commitTime, installed.versionCode, installed.commitTime)) {
-            showMessage("You're up to date", "This is the latest build.\n\nInstalled: " + have, null, null, true);
+            showMessage("You're up to date", "This is the latest build.\n\nInstalled: " + have, null, null);
             return;
         }
         showMessage("Update available",
@@ -167,7 +165,7 @@ public final class UpdateActivity extends Activity {
                     public void run() {
                         beginUpdate();
                     }
-                }, true);
+                });
     }
 
     // ---- download and install -------------------------------------------------------------------
@@ -396,14 +394,6 @@ public final class UpdateActivity extends Activity {
      * screen unless the positive button continued the flow.
      */
     private void showMessage(String title, String message, String positive, final Runnable onPositive) {
-        showMessage(title, message, positive, onPositive, false);
-    }
-
-    /**
-     * As above. With `withTools` a third button, "Pixel tools", opens the tools screen (the way into them
-     * from Settings) and ends this one.
-     */
-    private void showMessage(String title, String message, String positive, final Runnable onPositive, boolean withTools) {
         if (destroyed || isFinishing()) return;
         dismissDialog();
         final boolean[] continued = {false};
@@ -419,18 +409,6 @@ public final class UpdateActivity extends Activity {
             b.setNegativeButton("Close", null);
         } else {
             b.setPositiveButton("OK", null);
-        }
-        if (withTools) {
-            b.setNeutralButton("Pixel tools", new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface d, int which) {
-                    try {
-                        startActivity(new Intent(UpdateActivity.this, ToolsActivity.class));
-                    } catch (RuntimeException e) {
-                        Log.w(TAG, "Cannot open Pixel tools", e);
-                    }
-                }
-            });
         }
         b.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
@@ -531,7 +509,7 @@ public final class UpdateActivity extends Activity {
                     post(new Runnable() {
                         @Override
                         public void run() {
-                            showMessage(failureTitle, friendly(e), "Try again", retry, true);
+                            showMessage(failureTitle, friendly(e), "Try again", retry);
                         }
                     });
                 }

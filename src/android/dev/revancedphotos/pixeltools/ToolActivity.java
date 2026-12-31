@@ -19,7 +19,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * The look and the small helpers every Pixel tools screen shares: a theme that follows the phone's light
+ * The look and the small helpers every Pixel settings screen shares: a theme that follows the phone's light
  * or dark mode, an action bar with a back arrow, and plain text, button and row builders. The screens are
  * built in code because this app's resources cannot be extended.
  */
